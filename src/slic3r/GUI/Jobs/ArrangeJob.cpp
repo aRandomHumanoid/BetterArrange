@@ -760,6 +760,7 @@ void ArrangeJob::prepare()
     params = init_arrange_params(m_plater);
 
     // FORK: footprints need a by-layer print; by-object printing and belt printers keep hulls.
+    m_plater->cancel_footprint_prefetch();
     m_footprints.clear();
     m_footprint_fallback = false;
     const GLCanvas3D::ArrangeSettings &arrange_settings = m_plater->canvas3D()->get_arrange_settings();

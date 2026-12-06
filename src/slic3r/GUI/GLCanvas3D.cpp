@@ -7674,6 +7674,18 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
             imgui->tooltip(_L("Let a short part stand under another part's overhang when the overhang needs no support "
                               "there and starts at least 1 mm above the short part."),
                            imgui->scaled(20.f));
+        bool background = wxGetApp().app_config->get("arrange", "background_profiles") == "1";
+        if (imgui->bbl_checkbox(_L("Slice footprints in the background"), background)) {
+            appcfg->set("arrange", "background_profiles", background);
+            if (background)
+                wxGetApp().plater()->update();
+            else
+                wxGetApp().plater()->cancel_footprint_prefetch();
+        }
+        if (ImGui::IsItemHovered())
+            imgui->tooltip(_L("While the app is idle, slice the footprints of new or changed parts on one core, so "
+                              "arranging starts at once."),
+                           imgui->scaled(20.f));
         if (imgui->bbl_checkbox(_L("Nest into concave parts"), settings_out.concave_nesting))
             appcfg->set("arrange", "concave_nesting", settings_out.concave_nesting);
         if (ImGui::IsItemHovered())
@@ -7759,6 +7771,7 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
         appcfg->erase("arrange", "concave_nesting");       // FORK
         appcfg->erase("arrange", "nesting_effort");        // FORK
         appcfg->erase("arrange", "overhang_clearance");    // FORK
+        appcfg->erase("arrange", "background_profiles");   // FORK
     }
     ImGui::PopStyleVar(1);
     imgui->end();

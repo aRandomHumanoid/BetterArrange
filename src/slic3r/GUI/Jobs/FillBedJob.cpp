@@ -48,6 +48,7 @@ void FillBedJob::prepare()
     m_unselected.clear();
     m_bedpts.clear();
     m_footprints.clear();
+    m_plater->cancel_footprint_prefetch(); // FORK
 
     params = init_arrange_params(m_plater);
 

@@ -7323,6 +7323,8 @@ enum ExportingStatus{
 // Plater / private
 struct Plater::priv
 {
+    // FORK: footprints sliced while the app is idle (docs/fork/footprint-arrange-design.md, section 6.1).
+    FootprintPrefetch footprint_prefetch;
     // PIMPL back pointer ("Q-Pointer")
     Plater *q;
     Sidebar *  sidebar;
@@ -8624,6 +8626,7 @@ Plater::priv::~priv()
 
 void Plater::priv::update(unsigned int flags)
 {
+    footprint_prefetch.schedule(); // FORK
     // the following line, when enabled, causes flickering on NVIDIA graphics cards
 //    wxWindowUpdateLocker freeze_guard(q);
 #ifdef SUPPORT_AUTOCENTER
@@ -23197,6 +23200,9 @@ void Plater::arrange_automatically()
         replace_job(w, std::make_unique<ArrangeJob>(true));
     }
 }
+
+// FORK
+void Plater::cancel_footprint_prefetch() { p->footprint_prefetch.cancel(); }
 
 // FORK
 void Plater::rearrange_to_fix(const std::vector<ObjectID> &instances, coord_t extra_spacing)

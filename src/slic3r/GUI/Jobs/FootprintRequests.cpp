@@ -1,5 +1,7 @@
 #include "FootprintRequests.hpp"
 
+#include <tbb/task_arena.h>
+
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/GCode/WipeTowerEstimate.hpp"
 #include "libslic3r/Model.hpp"
@@ -8,6 +10,7 @@
 
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/PartPlate.hpp"
+#include "slic3r/GUI/Plater.hpp"
 
 #include <boost/log/trivial.hpp>
 
@@ -102,7 +105,7 @@ int FootprintRequests::request(const ModelInstance &instance, const Geometry::Tr
     return id;
 }
 
-bool FootprintRequests::build(const std::function<bool()> &canceled, const std::function<void(size_t, size_t)> &progress)
+bool FootprintRequests::build(const std::function<bool()> &canceled, const std::function<void(size_t, size_t)> &progress, bool background)
 {
     std::vector<Request *> missing;
     for (Request &request : m_requests)
@@ -118,7 +121,14 @@ bool FootprintRequests::build(const std::function<bool()> &canceled, const std::
         for (size_t i = next++; i < missing.size() && !stop; i = next++) {
             Request &request = *missing[i];
             try {
-                auto profile = std::make_shared<const footprint::FootprintProfile>(request.source->build(footprint::BandParams{}, stopped));
+                std::shared_ptr<const footprint::FootprintProfile> profile;
+                const auto slice = [&] {
+                    profile = std::make_shared<const footprint::FootprintProfile>(request.source->build(footprint::BandParams{}, stopped));
+                };
+                if (background)
+                    tbb::task_arena(1).execute(slice);
+                else
+                    slice();
                 footprint_cache().insert(request.key, profile);
                 request.profile = std::move(profile);
             } catch (const CanceledException &) {
@@ -132,7 +142,7 @@ bool FootprintRequests::build(const std::function<bool()> &canceled, const std::
 
     const auto               start = std::chrono::steady_clock::now();
     std::vector<std::thread> threads;
-    for (size_t i = 0; i < std::min(max_concurrent_builds, missing.size()); ++i)
+    for (size_t i = 0; i < std::min(background ? size_t(1) : max_concurrent_builds, missing.size()); ++i)
         threads.emplace_back(work);
     // This thread watches for cancellation and reports progress while the others slice.
     while (done < missing.size() && !stop) {
@@ -168,6 +178,53 @@ void FootprintRequests::clear()
     m_requests.clear();
     m_ids.clear();
     m_plates.clear();
+}
+
+FootprintPrefetch::FootprintPrefetch()
+{
+    m_timer.SetOwner(this);
+    Bind(wxEVT_TIMER, [this](wxTimerEvent &) { start(); });
+}
+
+FootprintPrefetch::~FootprintPrefetch() { cancel(); }
+
+void FootprintPrefetch::schedule()
+{
+    cancel();
+    if (wxGetApp().app_config->get("arrange", "background_profiles") == "1")
+        m_timer.StartOnce(2000);
+}
+
+void FootprintPrefetch::cancel()
+{
+    m_timer.Stop();
+    m_stop = true;
+    if (m_thread.joinable())
+        m_thread.join();
+    m_stop = false;
+    m_requests.reset();
+}
+
+void FootprintPrefetch::start()
+{
+    Plater *plater = wxGetApp().plater();
+    if (plater == nullptr || wxGetApp().is_closing())
+        return;
+    // Footprints are for by-layer printing on flat beds, as ArrangeJob uses them.
+    const DynamicPrintConfig &config = wxGetApp().preset_bundle->full_config();
+    if (config.opt_enum<PrintSequence>("print_sequence") == PrintSequence::ByObject || config.opt_bool("belt_printer"))
+        return;
+    PartPlateList &plates = plater->get_partplate_list();
+    const Model   &model  = plater->model();
+    m_requests            = std::make_unique<FootprintRequests>();
+    for (size_t oidx = 0; oidx < model.objects.size(); ++oidx)
+        for (size_t inst_idx = 0; inst_idx < model.objects[oidx]->instances.size(); ++inst_idx) {
+            const ModelInstance &instance = *model.objects[oidx]->instances[inst_idx];
+            const int            plate    = plates.find_instance(int(oidx), int(inst_idx));
+            if (instance.printable && plate >= 0)
+                m_requests->request(instance, *plates.get_plate(plate), true);
+        }
+    m_thread = std::thread([this] { m_requests->build([this] { return m_stop.load(); }, [](size_t, size_t) {}, true); });
 }
 
 } // namespace Slic3r::GUI

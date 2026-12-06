@@ -872,6 +872,8 @@ public:
     // FORK: moves the instances apart from everything else on their plate, with extra spacing, to fix
     // a G-code conflict between them (docs/fork/footprint-arrange-design.md, section 6.8).
     void rearrange_to_fix(const std::vector<ObjectID> &instances, coord_t extra_spacing);
+    // FORK: stops slicing footprints in the background, as an arrange does before it slices its own.
+    void cancel_footprint_prefetch();
     // Auto-Orient in the background: `objects` when given, an empty list standing for every object, else the selection.
     void orient(std::optional<std::vector<int>> objects = std::nullopt);
     void find_new_position(const ModelInstancePtrs  &instances);
