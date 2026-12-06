@@ -431,6 +431,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/Jobs/BusyCursorJob.hpp
     GUI/Jobs/CreateFontNameImageJob.cpp
     GUI/Jobs/CreateFontNameImageJob.hpp
+    GUI/Jobs/FootprintRequests.cpp
+    GUI/Jobs/FootprintRequests.hpp
     GUI/Jobs/CreateFontStyleImagesJob.cpp
     GUI/Jobs/CreateFontStyleImagesJob.hpp
     GUI/Jobs/EmbossJob.cpp

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Job.hpp"
+#include "FootprintRequests.hpp"
 #include "libslic3r/Arrange.hpp"
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/IMEXArrange.hpp"
@@ -63,6 +64,18 @@ class ArrangeJob : public Job
     // BBS: add flag for whether on current part plate
     bool only_on_partplate{false};
 
+    // FORK: footprint arrange (docs/fork/footprint-arrange-design.md).
+    FootprintRequests m_footprints;
+    bool              m_use_footprints{false};
+    bool              m_automatic{false};          // started by cloning or adding a part: slice nothing new
+    bool              m_footprint_fallback{false}; // the footprint layout failed its check
+
+    PartPlate *plate_of(const ModelInstance &instance);
+    // Slices the footprints not in the cache and gives the items their outlines. Returns whether any
+    // item now has a footprint.
+    bool use_footprints(Ctl &ctl);
+    bool footprint_layout_valid() const;
+
     // clear m_selected and m_unselected, reserve space for next usage
     void clear_input();
 
@@ -90,7 +103,8 @@ public:
 
     void process(Ctl &ctl) override;
 
-    ArrangeJob();
+    // FORK: `automatic` for arranges the user didn't ask for, which use only cached footprints.
+    explicit ArrangeJob(bool automatic = false);
 
     int status_range() const
     {

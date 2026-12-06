@@ -23188,6 +23188,16 @@ void Plater::arrange(bool current_plate_only)
     arrange();
 }
 
+// FORK
+void Plater::arrange_automatically()
+{
+    auto &w = get_ui_job_worker();
+    if (w.is_idle()) {
+        p->take_snapshot(_u8L("Arrange"));
+        replace_job(w, std::make_unique<ArrangeJob>(true));
+    }
+}
+
 void Plater::set_current_canvas_as_dirty()
 {
     p->set_current_canvas_as_dirty();

@@ -303,7 +303,52 @@ ArrangePolygon ArrangeJob::prepare_arrange_polygon(void *model_instance, const P
     ArrangePolygon polygon = get_instance_arrange_poly(instance, config);
     if (mapping_plate != nullptr)
         set_arrange_polygon_bed_exclusion_extruders(polygon, *instance->get_object(), *mapping_plate, config);
+    // FORK: the item's footprint, sliced with the config of the plate it is on.
+    if (m_use_footprints)
+        if (PartPlate *plate = plate_of(*instance))
+            polygon.footprint_id = m_footprints.request(*instance, *plate, !m_automatic);
     return polygon;
+}
+
+// FORK
+PartPlate *ArrangeJob::plate_of(const ModelInstance &instance)
+{
+    PartPlateList     &plates   = m_plater->get_partplate_list();
+    const ModelObject *object   = instance.get_object();
+    const auto        &objects  = m_plater->model().objects;
+    const auto        &siblings = object->instances;
+    const int obj_idx  = int(std::find(objects.begin(), objects.end(), object) - objects.begin());
+    const int inst_idx = int(std::find(siblings.begin(), siblings.end(), &instance) - siblings.begin());
+    const int index    = plates.find_instance(obj_idx, inst_idx);
+    // A part off every plate is sliced with the current plate's config.
+    return plates.get_plate(index >= 0 ? index : plates.get_curr_plate_index());
+}
+
+// FORK
+bool ArrangeJob::use_footprints(Ctl &ctl)
+{
+    if (m_footprints.empty())
+        return false;
+    const bool finished = m_footprints.build([&ctl] { return ctl.was_canceled(); }, [&ctl](size_t done, size_t total) {
+        // TRN Progress status while parts are sliced to see what they print on the bed. %1% and %2% are counts of parts.
+        ctl.update_status(int(done * 100 / std::max<size_t>(total, 1)), GUI::format(_u8L("Slicing for footprints: %1% of %2%"), done, total));
+    });
+    if (!finished)
+        return false;
+    m_footprints.apply(m_selected);
+    m_footprints.apply(m_unselected);
+    auto has_footprint = [](const ArrangePolygon &ap) { return ap.has_footprint; };
+    return std::any_of(m_selected.begin(), m_selected.end(), has_footprint);
+}
+
+// FORK
+bool ArrangeJob::footprint_layout_valid() const
+{
+    const std::vector<size_t> colliding = footprint::layout_collisions(m_selected, m_unselected,
+                                                                       [this](int id) { return m_footprints.lookup(id); });
+    for (const size_t i : colliding)
+        BOOST_LOG_TRIVIAL(error) << "Arrange: \"" << m_selected[i].name << "\" overlaps another item after arranging by footprints";
+    return colliding.empty();
 }
 
 void ArrangeJob::prepare_selected() {
@@ -688,6 +733,11 @@ void ArrangeJob::prepare()
 
     params = init_arrange_params(m_plater);
 
+    // FORK: footprints need a by-layer print; by-object printing and belt printers keep hulls.
+    m_footprints.clear();
+    m_footprint_fallback = false;
+    m_use_footprints     = m_plater->canvas3D()->get_arrange_settings().use_footprints && !params.is_seq_print && !params.is_belt;
+
     //BBS update extruder params and speed table before arranging
     const Slic3r::DynamicPrintConfig& config = wxGetApp().preset_bundle->full_config();
     auto& print = wxGetApp().plater()->get_partplate_list().get_current_fff_print();
@@ -784,44 +834,66 @@ void ArrangeJob::process(Ctl &ctl)
     if (is_bbl && params.avoid_extrusion_cali_region && global_config.opt_bool("scan_first_layer"))
         partplate_list.preprocess_nonprefered_areas(m_unselected, MAX_NUM_PLATES);
 
-    update_arrange_items(m_selected, m_unselected, m_plater->config(), params);
-
-    Points      bedpts = get_shrink_bedpts(m_plater->config(),params);
-
-    // Keep the parts on IDEX/IQEX plates in their primary zones; see ImexArranger.
-    const ImexArranger imex(m_imex, params, bedpts);
-    bedpts = imex.bed_shape();
-    imex.add_keep_outs(m_unselected);
-
-    bool   enable_wrapping = global_config.option<ConfigOptionBool>("enable_wrapping_detection")->value;
-    partplate_list.preprocess_exclude_areas(params.excluded_regions, global_config, enable_wrapping, 1, scale_(1));
-
-    BOOST_LOG_TRIVIAL(debug) << "arrange bedpts:" << bedpts[0].transpose() << ", " << bedpts[1].transpose() << ", " << bedpts[2].transpose() << ", " << bedpts[3].transpose();
-
-    params.stopcondition = [&ctl]() { return ctl.was_canceled(); };
-
-    params.progressind = [this, &ctl](unsigned num_finished, std::string str = "") {
-        // TRN Progress status. %1% is the name of the object being arranged.
-        ctl.update_status(num_finished * 100 / status_range(), GUI::format(_u8L("Arranging %1%"), str));
-    };
-
-    {
-        BOOST_LOG_TRIVIAL(warning)<< "Arrange full params: "<< params.to_json();
-        BOOST_LOG_TRIVIAL(info) << boost::format("arrange: items selected before arranging: %1%") % m_selected.size();
-        for (auto selected : m_selected) {
-            BOOST_LOG_TRIVIAL(debug) << selected.name << ", extruder: " << selected.extrude_ids.back() << ", bed: " << selected.bed_idx << ", filemant_type:" << selected.filament_temp_type
-                << ", trans: " << selected.translation.transpose();
-        }
-        BOOST_LOG_TRIVIAL(debug) << "arrange: items unselected before arrange: " << m_unselected.size();
-        for (auto item : m_unselected)
-            BOOST_LOG_TRIVIAL(debug) << item.name << ", bed: " << item.bed_idx << ", trans: " << item.translation.transpose()
-            <<", bbox:"<<get_extents(item.poly).min.transpose()<<","<<get_extents(item.poly).max.transpose();
+    // FORK: arrange by footprints, kept apart from the hull layout so a failed check can fall back to it.
+    const ArrangePolygons            hull_selected   = m_selected;
+    const ArrangePolygons            hull_unselected = m_unselected;
+    const arrangement::ArrangeParams hull_params     = params;
+    const bool                       by_footprints   = m_use_footprints && use_footprints(ctl);
+    if (ctl.was_canceled()) {
+        ctl.update_status(100, _u8L("Arranging canceled."));
+        return;
     }
 
-    const ArrangePolygons before = imex.active() ? m_selected : ArrangePolygons();
-    arrangement::arrange(m_selected, m_unselected, bedpts, params);
-    if (!ctl.was_canceled())
-        imex.finish(m_selected, before, m_unselected, params);
+    auto arrange_items = [&]() {
+        update_arrange_items(m_selected, m_unselected, m_plater->config(), params);
+
+        Points      bedpts = get_shrink_bedpts(m_plater->config(),params);
+
+        // Keep the parts on IDEX/IQEX plates in their primary zones; see ImexArranger.
+        const ImexArranger imex(m_imex, params, bedpts);
+        bedpts = imex.bed_shape();
+        imex.add_keep_outs(m_unselected);
+
+        bool   enable_wrapping = global_config.option<ConfigOptionBool>("enable_wrapping_detection")->value;
+        partplate_list.preprocess_exclude_areas(params.excluded_regions, global_config, enable_wrapping, 1, scale_(1));
+
+        BOOST_LOG_TRIVIAL(debug) << "arrange bedpts:" << bedpts[0].transpose() << ", " << bedpts[1].transpose() << ", " << bedpts[2].transpose() << ", " << bedpts[3].transpose();
+
+        params.stopcondition = [&ctl]() { return ctl.was_canceled(); };
+
+        params.progressind = [this, &ctl](unsigned num_finished, std::string str = "") {
+            // TRN Progress status. %1% is the name of the object being arranged.
+            ctl.update_status(num_finished * 100 / status_range(), GUI::format(_u8L("Arranging %1%"), str));
+        };
+
+        {
+            BOOST_LOG_TRIVIAL(warning)<< "Arrange full params: "<< params.to_json();
+            BOOST_LOG_TRIVIAL(info) << boost::format("arrange: items selected before arranging: %1%") % m_selected.size();
+            for (auto selected : m_selected) {
+                BOOST_LOG_TRIVIAL(debug) << selected.name << ", extruder: " << selected.extrude_ids.back() << ", bed: " << selected.bed_idx << ", filemant_type:" << selected.filament_temp_type
+                    << ", trans: " << selected.translation.transpose();
+            }
+            BOOST_LOG_TRIVIAL(debug) << "arrange: items unselected before arrange: " << m_unselected.size();
+            for (auto item : m_unselected)
+                BOOST_LOG_TRIVIAL(debug) << item.name << ", bed: " << item.bed_idx << ", trans: " << item.translation.transpose()
+                <<", bbox:"<<get_extents(item.poly).min.transpose()<<","<<get_extents(item.poly).max.transpose();
+        }
+
+        const ArrangePolygons before = imex.active() ? m_selected : ArrangePolygons();
+        arrangement::arrange(m_selected, m_unselected, bedpts, params);
+        if (!ctl.was_canceled())
+            imex.finish(m_selected, before, m_unselected, params);
+    };
+    arrange_items();
+
+    // FORK: a footprint layout that fails the independent check is a bug; arrange by hulls instead.
+    if (by_footprints && !ctl.was_canceled() && !footprint_layout_valid()) {
+        m_selected           = hull_selected;
+        m_unselected         = hull_unselected;
+        params               = hull_params;
+        m_footprint_fallback = true;
+        arrange_items();
+    }
 
     // sort by item id
     std::sort(m_selected.begin(), m_selected.end(), [](auto a, auto b) {return a.itemid < b.itemid; });
@@ -852,7 +924,7 @@ void ArrangeJob::process(Ctl &ctl)
         we_have_unpackable_items ? _u8L("Arranging complete, but some items were not able to be arranged. Reduce spacing and try again.") : _u8L("Arranging done."));
 }
 
-ArrangeJob::ArrangeJob() : m_plater{wxGetApp().plater()} { }
+ArrangeJob::ArrangeJob(bool automatic) : m_plater{wxGetApp().plater()}, m_automatic{automatic} { }
 
 static std::string concat_strings(const std::set<std::string> &strings,
                                   const std::string &delim = "\n")
@@ -878,6 +950,12 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
 
     if (canceled || eptr)
         return;
+
+    // FORK
+    if (m_footprint_fallback)
+        m_plater->get_notification_manager()->push_notification(NotificationType::BBLPlateInfo,
+            NotificationManager::NotificationLevel::WarningNotificationLevel,
+            _u8L("Arranged without footprints: the footprint layout failed its overlap check. Supports may overlap."));
 
     // Nothing could be placed: leave the plates and the instances exactly as they were.
     // Rebuilding the plates would only re-home the instances by their bounds, which moves

@@ -1088,7 +1088,7 @@ Outcome<ClonedObjects> clone_objects(const CloneObjectsArgs& args, const std::fu
     }
     if (out.arranged) {
         plater.set_prepare_state(Job::PREPARE_STATE_MENU);
-        plater.arrange();
+        plater.arrange_automatically(); // FORK
     }
     if (plater.IsFrozen())
         plater.Thaw();

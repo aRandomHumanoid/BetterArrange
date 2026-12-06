@@ -866,6 +866,9 @@ public:
     // Arranges every unlocked plate as the toolbar's Arrange does, or the current plate alone as its
     // Arrange icon does.
     void arrange(bool current_plate_only);
+    // FORK: an arrange the user didn't ask for (after cloning or adding a sample part), which uses only
+    // footprints already sliced.
+    void arrange_automatically();
     // Auto-Orient in the background: `objects` when given, an empty list standing for every object, else the selection.
     void orient(std::optional<std::vector<int>> objects = std::nullopt);
     void find_new_position(const ModelInstancePtrs  &instances);

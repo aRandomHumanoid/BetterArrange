@@ -728,6 +728,8 @@ public:
         //BBS: add more arrangeSettings
         bool is_seq_print        = false;
         bool  align_to_y_axis    = false;
+        // FORK: arrange by sliced footprints (supports, brim, raft) rather than hulls.
+        bool  use_footprints     = true;
 
         // The Arrange options panel's rule between two of its options: Align to Y axis is off while auto
         // rotation is on. Returns whether that turned it off.

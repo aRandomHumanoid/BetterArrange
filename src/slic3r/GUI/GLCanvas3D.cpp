@@ -2135,6 +2135,8 @@ void GLCanvas3D::load_arrange_settings()
     load_bool("allow_multi_materials_on_same_plate", m_arrange_settings_fff_seq_print.allow_multi_materials_on_same_plate);
     load_bool("avoid_extrusion_cali_region",         m_arrange_settings_fff.avoid_extrusion_cali_region);
     load_bool("avoid_extrusion_cali_region",         m_arrange_settings_fff_seq_print.avoid_extrusion_cali_region);
+    // FORK: by-layer printing only; by-object printing always arranges by hulls.
+    load_bool("use_sliced_footprints",               m_arrange_settings_fff.use_footprints);
 
     //BBS: add specific arrange settings
     m_arrange_settings_fff_seq_print.is_seq_print = true;
@@ -7651,6 +7653,16 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
     if (imgui->bbl_checkbox(_L("Allow multiple materials on same plate"), settings_out.allow_multi_materials_on_same_plate))
         appcfg->set("arrange", multi_material_key.c_str(), settings_out.allow_multi_materials_on_same_plate);
 
+    // FORK: footprint arrange, by-layer printing only.
+    if (ptech == ptFFF && !seq_print) {
+        if (imgui->bbl_checkbox(_L("Use sliced footprints (supports, brim, raft)"), settings_out.use_footprints))
+            appcfg->set("arrange", "use_sliced_footprints", settings_out.use_footprints);
+        if (ImGui::IsItemHovered())
+            imgui->tooltip(_L("Slice each part on its own first and arrange by what it really prints on the bed, "
+                              "instead of its outline plus a margin for support."),
+                           imgui->scaled(20.f));
+    }
+
     // only show this option if the printer has micro Lidar and can do first layer scan
     DynamicPrintConfig &current_config = wxGetApp().preset_bundle->printers.get_edited_preset().config;
     const bool has_lidar = wxGetApp().preset_bundle->is_bbl_vendor();
@@ -7698,6 +7710,7 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
         appcfg->erase("arrange", rot_key);
         appcfg->erase("arrange", multi_material_key);
         appcfg->erase("arrange", avoid_extrusion_key);
+        appcfg->erase("arrange", "use_sliced_footprints"); // FORK
     }
     ImGui::PopStyleVar(1);
     imgui->end();
