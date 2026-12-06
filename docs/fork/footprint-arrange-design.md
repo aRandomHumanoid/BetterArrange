@@ -499,6 +499,17 @@ Beds were 220, 256 or 180 mm square, with 2 mm spacing.
 - **Plate rules.** Orca decides which parts may share a plate with penalties during plate selection, which depend on placement order. Filament temperature classes must be compatible, and with “Allow multiple materials on same plate” off, extruder sets must nest. Bed temperature is only a sort key. Backend A keeps these rules unchanged; backend B must reproduce them (section 6.4).
 - **Scope of an arrange.** As today: “Arrange all” covers every unlocked plate, and arranging one plate leaves parts on other plates out. Arrange ignores the selection, so the only real parts that act as fixed items are the other parts on the plate in Fill Bed. They need profiles too; using their legacy hulls would let copies land in their supports. Arranging a selection while unselected parts stay fixed would be new behavior, deferred to future work.
 
+#### Fill Bed as built (M5)
+
+`FillBedJob` uses the same arrange settings as Arrange, and footprints work the same way:
+
+- **Profiles.** The part being copied and the other parts on its plate request footprints with the plate's config. The others are fixed items, and every copy shares its original's footprint.
+- **Copy count.** Once footprints are applied, the number of copies offered is re-estimated from the footprint's own area. It used to come from the hull, while nesting by real outlines and merging supports can fit more; it is capped at 500.
+- **Placing.** The copies are placed by backend B, or by libnest2d on footprint hulls when concave nesting is off or the prime tower rule needs it. Only the first plate is filled, as before.
+- **Fallback.** The layout is checked independently, counting the copies on the plate. If the check fails, or no part got a footprint, the fill runs again by hulls.
+
+In the app, filling a plate with the supported mushroom of the end-to-end test placed 25 copies with merging off and 36 with it on (69 offered, 4.4 s). Both plates sliced without a G-code conflict.
+
 ### 6.6 Applying results
 
 - Translations and rotations are applied to `ModelInstance` offsets on the UI thread in `ArrangeJob::finalize`. The undo snapshot named “Arrange” is taken by `Plater::arrange()` before the job starts, as today.

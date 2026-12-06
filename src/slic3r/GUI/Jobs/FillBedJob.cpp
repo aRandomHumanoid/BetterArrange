@@ -3,6 +3,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ModelArrange.hpp"
+#include "libslic3r/FootprintArrange/RasterNester.hpp" // FORK
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/GUI_ObjectList.hpp"
@@ -46,8 +47,20 @@ void FillBedJob::prepare()
     m_selected.clear();
     m_unselected.clear();
     m_bedpts.clear();
+    m_footprints.clear();
 
     params = init_arrange_params(m_plater);
+
+    // FORK: as ArrangeJob does; footprints need a by-layer print.
+    const GLCanvas3D::ArrangeSettings &arrange_settings = m_plater->canvas3D()->get_arrange_settings();
+    m_use_footprints  = arrange_settings.use_footprints && !params.is_seq_print && !params.is_belt;
+    m_concave_nesting = m_use_footprints && arrange_settings.concave_nesting;
+    m_layer_aware.reset();
+    if (m_use_footprints && arrange_settings.parts_under_overhangs) {
+        m_layer_aware.emplace();
+        m_layer_aware->merge_supports    = wxGetApp().preset_bundle->full_config().opt_bool("support_merge_across_objects");
+        m_layer_aware->several_filaments = wxGetApp().preset_bundle->filament_presets.size() > 1;
+    }
 
     m_object_idx = m_plater->get_selected_object_idx();
     if (m_object_idx == -1)
@@ -83,6 +96,9 @@ void FillBedJob::prepare()
             set_arrange_polygon_bed_exclusion_extruders(ap, *mo, *plate, global_config);
             BoundingBox ap_bb = ap.transformed_poly().contour.bounding_box();
             ap.name = mo->name;
+            // FORK: the parts this fill places or works around, with the plate's config.
+            if (m_use_footprints && (selected || plate_bb.contains(ap_bb)))
+                ap.footprint_id = m_footprints.request(*mo->instances[inst_idx], *plate, true);
 
             if (selected)
             {
@@ -198,6 +214,8 @@ void FillBedJob::prepare()
     ModelInstance *mi = model_object->instances[sel_id];
     ArrangePolygon template_ap = get_instance_arrange_poly(mi, global_config);
     set_arrange_polygon_bed_exclusion_extruders(template_ap, *model_object, *plate, global_config);
+    if (m_use_footprints)
+        template_ap.footprint_id = m_footprints.request(*mi, *plate, true); // FORK: copies share it
 
     for (int i = 0; i < needed_items; ++i) {
         ArrangePolygon ap = template_ap;
@@ -241,6 +259,11 @@ void FillBedJob::process(Ctl &ctl)
     if (m_object_idx == -1 || m_selected.empty()) return;
 
     update_arrange_params(params, m_plater->config(), m_selected);
+
+    // FORK: the items as hulls, for when filling by footprints doesn't work out.
+    const ArrangePolygons hull_selected   = m_selected;
+    const ArrangePolygons hull_unselected = m_unselected;
+    const arrangement::ArrangeParams hull_params = params;
 
     auto &partplate_list               = m_plater->get_partplate_list();
     auto &print                        = wxGetApp().plater()->get_partplate_list().get_current_fff_print();
@@ -330,7 +353,15 @@ void FillBedJob::process(Ctl &ctl)
             }
         }
 
-    } else {
+    } else if (!fill_by_footprints(ctl)) {
+        if (ctl.was_canceled())
+            return;
+        m_selected   = hull_selected;
+        m_unselected = hull_unselected;
+        params       = hull_params;
+        update_selected_items_inflation(m_selected, m_plater->config(), params);
+        update_unselected_items_inflation(m_unselected, m_plater->config(), params);
+        m_bedpts = get_shrink_bedpts(m_plater->config(), params);
         arrangement::arrange(m_selected, m_unselected, m_bedpts, params);
     }
 
@@ -338,6 +369,71 @@ void FillBedJob::process(Ctl &ctl)
     ctl.update_status(100, ctl.was_canceled() ?
                                        _u8L("Bed filling canceled.") :
                                        _u8L("Bed filling done."));
+}
+
+// FORK
+bool FillBedJob::fill_by_footprints(Ctl &ctl)
+{
+    if (!m_use_footprints || m_footprints.empty())
+        return false;
+    const bool built = m_footprints.build([&ctl] { return ctl.was_canceled(); }, [&ctl](size_t done, size_t total) {
+        // TRN Progress status while parts are sliced to see what they print on the bed. %1% and %2% are counts of parts.
+        ctl.update_status(int(done * 100 / std::max<size_t>(total, 1)), GUI::format(_u8L("Slicing for footprints: %1% of %2%"), done, total));
+    });
+    if (!built)
+        return false;
+    const footprint::LayerAware *layer_aware = m_layer_aware ? &*m_layer_aware : nullptr;
+    const ArrangePolygons selected = m_selected, unselected = m_unselected;
+    m_footprints.apply(m_selected, layer_aware);
+    m_footprints.apply(m_unselected, layer_aware);
+    if (std::none_of(m_selected.begin(), m_selected.end(), [](const ArrangePolygon &ap) { return ap.has_footprint; })) {
+        m_selected   = selected;
+        m_unselected = unselected;
+        return false;
+    }
+
+    // The copies' count was estimated from the part's hull; its footprint can need less room, and nesting
+    // by real outlines can use concavities, so offer as many copies as its outline's area allows.
+    const footprint::FootprintLookup tmpl = m_footprints.lookup(m_selected.back().footprint_id);
+    if (tmpl.profile != nullptr && m_selected.back().priority == 0) {
+        const double sc         = scaled<double>(1.) * scaled<double>(1.);
+        const double part_area  = area(offset_ex(tmpl.profile->shadow, float(params.min_obj_distance / 2))) / sc;
+        const double bed_area   = Polygon{ m_bedpts }.area() / sc;
+        double       fixed_area = 0.;
+        for (const ArrangePolygon &ap : m_unselected)
+            fixed_area += ap.bed_idx == 0 ? ap.poly.area() / sc : 0.;
+        const size_t existing = size_t(std::count_if(m_selected.begin(), m_selected.end(), [](const ArrangePolygon &ap) { return ap.priority != 0; }));
+        const size_t wanted   = part_area > 0. ? size_t(std::max(0., (bed_area - fixed_area) / part_area)) : 0;
+        const ArrangePolygon copy = m_selected.back();
+        while (m_selected.size() < std::min<size_t>(existing + wanted, 500))
+            m_selected.push_back(copy);
+        m_status_range = int(m_selected.size());
+    }
+
+    update_selected_items_inflation(m_selected, m_plater->config(), params);
+    update_unselected_items_inflation(m_unselected, m_plater->config(), params);
+    m_bedpts = get_shrink_bedpts(m_plater->config(), params);
+    const auto lookup = [this](int id) { return m_footprints.lookup(id); };
+    if (m_concave_nesting && params.compacted_tower_growth < 0 && m_bedpts.size() >= 3) {
+        footprint::RasterOptions options;
+        options.cells = params.allow_rotations ? 640 : 960;
+        footprint::raster_arrange(m_selected, m_unselected, Polygon(m_bedpts), params, lookup, options);
+    } else
+        arrangement::arrange(m_selected, m_unselected, m_bedpts, params);
+    if (ctl.was_canceled())
+        return false;
+
+    // Only the first plate is filled; the copies the nester put further are dropped.
+    ArrangePolygons on_plate;
+    for (const ArrangePolygon &ap : m_selected)
+        if (ap.bed_idx == 0)
+            on_plate.push_back(ap);
+    const std::vector<size_t> colliding = footprint::layout_collisions(on_plate, m_unselected, lookup, layer_aware);
+    if (!colliding.empty()) {
+        BOOST_LOG_TRIVIAL(error) << "Fill bed: " << colliding.size() << " parts overlap after filling by footprints, filling by hulls";
+        return false;
+    }
+    return true;
 }
 
 FillBedJob::FillBedJob(bool instances) : m_plater{wxGetApp().plater()}, m_instances{instances} {}

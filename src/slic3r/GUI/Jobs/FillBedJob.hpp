@@ -6,6 +6,7 @@
 #include "libslic3r/Arrange.hpp"
 #include "libslic3r/Point.hpp"
 #include <exception>
+#include <optional>
 
 namespace Slic3r { namespace GUI {
 
@@ -33,6 +34,17 @@ class FillBedJob : public Job
     Plater *m_plater;
 
     bool m_instances;
+
+    // FORK: fill by footprints (docs/fork/footprint-arrange-design.md, section 6.5). The other parts
+    // on the plate are fixed items with footprints of their own.
+    FootprintRequests                    m_footprints;
+    bool                                 m_use_footprints{false};
+    bool                                 m_concave_nesting{false};
+    std::optional<footprint::LayerAware> m_layer_aware;
+
+    // Places the copies by footprints. Returns false when that didn't work out (canceled, nothing to
+    // fill by footprints, or a layout that fails the independent check); the items are then as before.
+    bool fill_by_footprints(Ctl &ctl);
 
 public:
 
