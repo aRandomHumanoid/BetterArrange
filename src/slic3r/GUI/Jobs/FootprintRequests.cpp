@@ -67,19 +67,34 @@ std::shared_ptr<const footprint::PlateContext> FootprintRequests::plate_context(
 
 int FootprintRequests::request(const ModelInstance &instance, PartPlate &plate, bool may_slice)
 {
-    const ModelObject &object  = *instance.get_object();
-    const auto         context = plate_context(plate);
-    const uint64_t     key     = footprint::FootprintSource::key(object, instance, *context);
+    return request(instance, instance.get_transformation(), plate_context(plate), may_slice);
+}
+
+int FootprintRequests::request_turned(int id, double rotation)
+{
+    const Request           &original = m_requests[id];
+    Geometry::Transformation trafo    = original.instance->get_transformation();
+    trafo.set_rotation(Z, rotation);
+    return request(*original.instance, trafo, original.plate, true);
+}
+
+int FootprintRequests::request(const ModelInstance &instance, const Geometry::Transformation &trafo,
+                               std::shared_ptr<const footprint::PlateContext> plate, bool may_slice)
+{
+    const ModelObject &object = *instance.get_object();
+    const uint64_t     key    = footprint::FootprintSource::key(object, trafo, *plate);
     if (const auto it = m_ids.find(key); it != m_ids.end())
         return it->second;
 
     Request request;
     request.key      = key;
-    request.rotation = instance.get_rotation(Z);
+    request.rotation = trafo.get_rotation(Z);
+    request.instance = &instance;
     request.name     = object.name;
     request.profile  = footprint_cache().find(key);
     if (!request.profile && may_slice)
-        request.source = std::make_unique<footprint::FootprintSource>(object, instance, context);
+        request.source = std::make_unique<footprint::FootprintSource>(object, trafo, plate);
+    request.plate = std::move(plate);
 
     const int id = int(m_requests.size());
     m_requests.push_back(std::move(request));
@@ -115,6 +130,7 @@ bool FootprintRequests::build(const std::function<bool()> &canceled, const std::
         }
     };
 
+    const auto               start = std::chrono::steady_clock::now();
     std::vector<std::thread> threads;
     for (size_t i = 0; i < std::min(max_concurrent_builds, missing.size()); ++i)
         threads.emplace_back(work);
@@ -127,6 +143,9 @@ bool FootprintRequests::build(const std::function<bool()> &canceled, const std::
     }
     for (std::thread &thread : threads)
         thread.join();
+    BOOST_LOG_TRIVIAL(info) << "Footprints: sliced " << missing.size() << " of " << m_requests.size() << " in "
+                            << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " s"
+                            << (stop ? ", canceled" : "");
     return !stop;
 }
 

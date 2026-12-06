@@ -71,9 +71,13 @@ class ArrangeJob : public Job
     bool              m_footprint_fallback{false}; // the footprint layout failed its check
 
     PartPlate *plate_of(const ModelInstance &instance);
+    // Slices the footprints not in the cache, with progress. Returns false if canceled.
+    bool build_footprints(Ctl &ctl);
     // Slices the footprints not in the cache and gives the items their outlines. Returns whether any
     // item now has a footprint.
     bool use_footprints(Ctl &ctl);
+    // Gives the items the nester turned the footprint at their new rotation. Returns false if canceled.
+    bool refresh_turned_footprints(Ctl &ctl);
     bool footprint_layout_valid() const;
 
     // clear m_selected and m_unselected, reserve space for next usage

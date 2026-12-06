@@ -38,13 +38,14 @@ struct PlateContext
 class FootprintSource
 {
 public:
-    // Only the instance's rotation, scale and mirror matter; its XY offset does not.
-    FootprintSource(const ModelObject &object, const ModelInstance &instance, std::shared_ptr<const PlateContext> plate);
+    // `trafo` places the object as an instance would; only its rotation, scale, mirror and Z offset
+    // matter, not its XY offset.
+    FootprintSource(const ModelObject &object, const Geometry::Transformation &trafo, std::shared_ptr<const PlateContext> plate);
     FootprintSource(const ModelObject &object, const ModelInstance &instance, const DynamicPrintConfig &plate_config,
                     PlateInputs inputs = {});
 
     // Equal keys slice to equal profiles. Cheap enough to look up the cache before copying anything.
-    static uint64_t key(const ModelObject &object, const ModelInstance &instance, const PlateContext &plate);
+    static uint64_t key(const ModelObject &object, const Geometry::Transformation &trafo, const PlateContext &plate);
     uint64_t        key() const { return m_key; }
 
     // Slices the object on its own, with bed clipping, skirt and prime tower turned off, and
@@ -59,9 +60,9 @@ private:
     uint64_t                            m_key = 0;
 };
 
-// Hash of everything about an object and its instance that can change its slices, supports or
-// brim, except the instance's XY offset. Uses the same change markers Print::apply() does.
-uint64_t object_key(const ModelObject &object, const ModelInstance &instance);
+// Hash of everything about an object placed by `trafo` that can change its slices, supports or
+// brim, except the XY offset. Uses the same change markers Print::apply() does.
+uint64_t object_key(const ModelObject &object, const Geometry::Transformation &trafo);
 
 // Hash of a full config, leaving out keys that only place things on the bed.
 uint64_t config_key(const DynamicPrintConfig &config);

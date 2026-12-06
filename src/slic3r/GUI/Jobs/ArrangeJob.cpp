@@ -325,20 +325,44 @@ PartPlate *ArrangeJob::plate_of(const ModelInstance &instance)
 }
 
 // FORK
-bool ArrangeJob::use_footprints(Ctl &ctl)
+bool ArrangeJob::build_footprints(Ctl &ctl)
 {
-    if (m_footprints.empty())
-        return false;
-    const bool finished = m_footprints.build([&ctl] { return ctl.was_canceled(); }, [&ctl](size_t done, size_t total) {
+    return m_footprints.build([&ctl] { return ctl.was_canceled(); }, [&ctl](size_t done, size_t total) {
         // TRN Progress status while parts are sliced to see what they print on the bed. %1% and %2% are counts of parts.
         ctl.update_status(int(done * 100 / std::max<size_t>(total, 1)), GUI::format(_u8L("Slicing for footprints: %1% of %2%"), done, total));
     });
-    if (!finished)
+}
+
+// FORK
+bool ArrangeJob::use_footprints(Ctl &ctl)
+{
+    if (m_footprints.empty() || !build_footprints(ctl))
         return false;
     m_footprints.apply(m_selected);
     m_footprints.apply(m_unselected);
-    auto has_footprint = [](const ArrangePolygon &ap) { return ap.has_footprint; };
-    return std::any_of(m_selected.begin(), m_selected.end(), has_footprint);
+    const auto with_footprint = std::count_if(m_selected.begin(), m_selected.end(), [](const ArrangePolygon &ap) { return ap.has_footprint; });
+    BOOST_LOG_TRIVIAL(info) << "Arrange: " << with_footprint << " of " << m_selected.size() << " items arranged by footprints";
+    return with_footprint > 0;
+}
+
+// FORK
+bool ArrangeJob::refresh_turned_footprints(Ctl &ctl)
+{
+    std::vector<size_t> turned;
+    for (size_t i = 0; i < m_selected.size(); ++i) {
+        const ArrangePolygon &ap = m_selected[i];
+        if (ap.has_footprint && ap.is_arranged() &&
+            std::abs(std::remainder(ap.rotation - m_footprints.lookup(ap.footprint_id).rotation, 2. * PI)) > EPSILON)
+            turned.push_back(i);
+    }
+    if (turned.empty())
+        return true;
+    ctl.call_on_main_thread([this, &turned] {
+        for (const size_t i : turned)
+            m_selected[i].footprint_id = m_footprints.request_turned(m_selected[i].footprint_id, m_selected[i].rotation);
+    }).wait();
+    BOOST_LOG_TRIVIAL(info) << "Arrange: " << turned.size() << " items turned, slicing their footprints at the new rotation";
+    return build_footprints(ctl);
 }
 
 // FORK
@@ -885,6 +909,24 @@ void ArrangeJob::process(Ctl &ctl)
             imex.finish(m_selected, before, m_unselected, params);
     };
     arrange_items();
+
+    // FORK: items the nester turned no longer match the footprint they were placed by. Check the layout
+    // with their footprint at the new rotation; if it fails, arrange again without rotation, where
+    // every footprint is exact.
+    if (by_footprints && params.allow_rotations && !ctl.was_canceled()) {
+        if (!refresh_turned_footprints(ctl))
+            return;
+        if (!footprint_layout_valid()) {
+            BOOST_LOG_TRIVIAL(info) << "Arrange: turned footprints overlap, arranging again without rotation";
+            m_selected                 = hull_selected;
+            m_unselected               = hull_unselected;
+            params                     = hull_params;
+            params.allow_rotations     = false;
+            m_footprints.apply(m_selected);
+            m_footprints.apply(m_unselected);
+            arrange_items();
+        }
+    }
 
     // FORK: a footprint layout that fails the independent check is a bug; arrange by hulls instead.
     if (by_footprints && !ctl.was_canceled() && !footprint_layout_valid()) {

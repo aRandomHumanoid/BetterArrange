@@ -36,6 +36,8 @@ public:
     // Main thread. The id to store in ArrangePolygon::footprint_id. Without `may_slice`, only a
     // footprint the cache already holds will be used.
     int request(const ModelInstance &instance, PartPlate &plate, bool may_slice);
+    // Main thread. The footprint of request `id`'s part turned to Z rotation `rotation`.
+    int request_turned(int id, double rotation);
 
     // Worker thread. Slices the footprints the cache doesn't hold, a few at a time, reporting
     // progress(done, total). Returns false if canceled. A part that fails to slice keeps its usual
@@ -52,14 +54,18 @@ public:
 private:
     struct Request
     {
-        uint64_t                                        key = 0;
-        double                                          rotation = 0.; // Z rotation the footprint is built at
-        std::string                                     name;
-        std::unique_ptr<footprint::FootprintSource>     source;  // only when the cache didn't have it
+        uint64_t                                           key      = 0;
+        double                                             rotation = 0.; // Z rotation the footprint is built at
+        const ModelInstance                               *instance = nullptr; // the first to ask for it; main thread only
+        std::string                                        name;               // its object's, for the log
+        std::shared_ptr<const footprint::PlateContext>     plate;
+        std::unique_ptr<footprint::FootprintSource>        source; // only when the cache didn't have it
         std::shared_ptr<const footprint::FootprintProfile> profile;
     };
 
     std::shared_ptr<const footprint::PlateContext> plate_context(PartPlate &plate);
+    int request(const ModelInstance &instance, const Geometry::Transformation &trafo,
+                std::shared_ptr<const footprint::PlateContext> plate, bool may_slice);
 
     std::vector<Request>                                              m_requests;
     std::unordered_map<uint64_t, int>                                 m_ids;

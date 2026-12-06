@@ -102,7 +102,7 @@ void isolate(DynamicPrintConfig &config, const Vec2d &bed_size, const PlateInput
 // ModelConfigObject hides the timestamp of the ModelConfig it is.
 static auto timestamp(const ModelConfig &config) { return config.timestamp(); }
 
-uint64_t object_key(const ModelObject &object, const ModelInstance &instance)
+uint64_t object_key(const ModelObject &object, const Geometry::Transformation &trafo)
 {
     Hasher h;
     h.add(object.id().id);
@@ -135,8 +135,8 @@ uint64_t object_key(const ModelObject &object, const ModelInstance &instance)
         for (int i = 0; i < int(TEXTURE_DISPLACEMENT_MAX_LAYERS); ++i)
             h.add(volume->texture_displacement_facet(i).timestamp());
     }
-    h.add(instance.get_matrix_no_offset());
-    h.add(instance.get_offset(Z));
+    h.add(trafo.get_matrix_no_offset());
+    h.add(trafo.get_offset(Z));
     return h.value();
 }
 
@@ -163,29 +163,30 @@ PlateContext::PlateContext(DynamicPrintConfig config_in, PlateInputs inputs_in) 
     key = h.value();
 }
 
-uint64_t FootprintSource::key(const ModelObject &object, const ModelInstance &instance, const PlateContext &plate)
+uint64_t FootprintSource::key(const ModelObject &object, const Geometry::Transformation &trafo, const PlateContext &plate)
 {
     Hasher h;
-    h.add(object_key(object, instance));
+    h.add(object_key(object, trafo));
     h.add(plate.key);
     return h.value();
 }
 
-FootprintSource::FootprintSource(const ModelObject &object, const ModelInstance &instance, std::shared_ptr<const PlateContext> plate)
-    : m_plate(std::move(plate)), m_key(key(object, instance, *m_plate))
+FootprintSource::FootprintSource(const ModelObject &object, const Geometry::Transformation &trafo, std::shared_ptr<const PlateContext> plate)
+    : m_plate(std::move(plate)), m_key(key(object, trafo, *m_plate))
 {
     ModelObject *copy = m_model.add_object(object);
     // As the GUI does before slicing: painted modifiers have no geometry in the scene.
     copy->sync_painted_modifiers();
     copy->clear_instances();
-    ModelInstance *copy_instance = copy->add_instance(instance);
-    copy_instance->printable     = true;
-    m_bed_size                   = place_on_own_bed(*copy, *copy_instance);
+    ModelInstance *copy_instance = copy->add_instance();
+    copy_instance->set_transformation(trafo);
+    copy_instance->printable = true;
+    m_bed_size               = place_on_own_bed(*copy, *copy_instance);
 }
 
 FootprintSource::FootprintSource(const ModelObject &object, const ModelInstance &instance, const DynamicPrintConfig &plate_config,
                                  PlateInputs inputs)
-    : FootprintSource(object, instance, std::make_shared<const PlateContext>(plate_config, std::move(inputs)))
+    : FootprintSource(object, instance.get_transformation(), std::make_shared<const PlateContext>(plate_config, std::move(inputs)))
 {}
 
 FootprintProfile FootprintSource::build(const BandParams &params, const std::function<bool()> &canceled) const
