@@ -423,6 +423,52 @@ The goal is the best packing, so M3 starts by measuring candidates instead of co
 - **Measures, in priority order:** plates used and parts left unplaced; then bed area used on the fullest plates; then time to the first valid layout and to the final one at each effort level. Determinism, memory, and how much work height bands and hard/soft classes would take in each engine break ties.
 - **Decision:** the winner gets height bands, the effort budget and determinism (this section). Code taken from any candidate gets a code-quality review first (section 2.4).
 
+#### Benchmark results (M3)
+
+Run on 6 December 2026 with `sandboxes/arrange_benchmark` (README there). Every engine got the same outlines, and one exact check scored every layout.
+
+**Inputs.** Outlines are from libnest2d's test data:
+
+- the 27 printer parts;
+- the same parts three times (81);
+- 27 concave "stegosaur" parts;
+- 32 parts with holes;
+- 60 generated L, U and C shapes.
+
+Beds were 220, 256 or 180 mm square, with 2 mm spacing.
+
+**Score.** "Plates" counts the plates used, with the last plate counted by how full it is; lower is better. The check allows each part's spacing to be 0.1 mm short. Every engine came in under 0.1 mm² of overlap at that tolerance. Engine A's layouts with rotation are the exception: they show real overlaps, which still need looking into.
+
+**Results.**
+
+| Scenario | A: libnest2d hulls | C: raster, default grid | C: raster, 1280 cells | B: sparrow, 2 s/plate | B: sparrow, 10 s/plate |
+| --- | --- | --- | --- | --- | --- |
+| Printer parts, 27 | 2.426 (0.1 s) | 2.126 (0.3 s) | **2.098** (2.5 s) | 2.313 (4.6 s) | 2.175 (14 s) |
+| Printer parts ×3, 81 | 4.656 (0.3 s) | 4.559 (0.2 s) | **4.472** (2.4 s) | 4.600 (9.4 s) | 4.628 (23 s) |
+| Stegosaur, 27 | 2.534 (0.1 s) | 2.277 (0.4 s) | **2.275** (2.7 s) | 2.284 (5.1 s) | 2.277 (21 s) |
+| Parts with holes, 32 | 2.240 (0.0 s) | 2.062 (0.3 s) | 2.062 (1.9 s) | 2.036 (3.9 s) | **2.025** (9.1 s) |
+| L/U/C shapes, 60 | 3.205 (0.0 s) | 2.369 (0.3 s) | **2.340** (1.6 s) | 2.348 (4.8 s) | **2.340** (19 s) |
+| Stegosaur, rotating | 2.495 (0.5 s) | 2.209 (4.6 s) | 2.201 (30 s) | 2.171 (5.1 s) | **2.142** (21 s) |
+| L/U/C, rotating | 3.244 (0.2 s) | 2.312 (5.8 s) | **2.275** (34 s) | 2.342 (4.8 s) | 2.298 (21 s) |
+| Printer parts ×3, rotating | 4.652 (1.5 s) | 4.473 (2.9 s) | 4.392 (46 s) | **4.360** (11 s) | 4.409 (30 s) |
+
+**What the results show.**
+
+- Convex hulls (A) are worst everywhere. On the L/U/C set they need a fourth plate.
+- Without rotation, which is Orca's default, the raster nester at 1280 cells is the densest or tied on four of five sets, in about 2 s. sparrow wins on the parts with holes by 0.04 plates, at four to five times the time.
+- With rotation, sparrow is 0.03–0.06 plates denser on two of three sets. The raster nester tries only quarter turns until other angles would save a plate. Finer angles, or keeping other angles whenever they fill plates better, made no difference, and a finer grid costs 30–46 s.
+- sparrow's results depend on the wall clock, so they're not deterministic: 10 s per plate was sometimes worse than 2 s. The raster nester is deterministic.
+
+**Decision.** Backend B is the raster nester (option C).
+
+- Its effort budget is the grid's cell count: 640 at Low, 1280 at Medium.
+- It gets height bands as slabs at band boundaries, and hard and soft classes as separate grids (section 6.4, backend B as built).
+- Code-quality review findings (section 2.4) that shape the port:
+  - only the kernel (`RasterArrange.{hpp,cpp}`) is taken, not the pull request's support estimate, support slicing, cache, legacy-path change or GUI and CLI wiring;
+  - its interface is reworked for footprint profiles and the rotation frame is fixed;
+  - its tests are ported to Catch2 v3 in the existing suites.
+- sparrow (option B) stays a candidate for a later "maximum effort with rotation" mode, or in a portfolio with the raster nester (option E). That needs composite items, meaning several shapes per item with classes and height ranges, in both jagua-rs and sparrow. It also needs iteration budgets for determinism and Rust in the build. The pull request's crate is pinned to jagua-rs 0.8, so a port would start from the upstream sparrow and jagua-rs 1.x crates.
+
 ### 6.5 Bed and fixed items
 
 - **Printable area.** Every band must lie inside the bed shape.

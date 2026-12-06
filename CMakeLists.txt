@@ -1295,6 +1295,12 @@ if(SLIC3R_BUILD_SANDBOXES)
     add_subdirectory(sandboxes)
 endif()
 
+# FORK: the arrange engine benchmark (docs/fork/footprint-arrange-design.md, section 6.4).
+option(BETTERARRANGE_BUILD_BENCHMARK "Build the arrange engine benchmark" OFF)
+if(BETTERARRANGE_BUILD_BENCHMARK)
+    add_subdirectory(sandboxes/arrange_benchmark)
+endif()
+
 if(BUILD_TESTS)
     add_subdirectory(tests)
     if (NOT SLIC3R_BUNDLED_WARNINGS)
