@@ -388,6 +388,8 @@ NFP(A, B) = union over band pairs (a, b) within c of each other in height of:
 
 Each term is a Minkowski sum of two convex polygons, which libnest2d already computes. The placer already unions the no-fit polygons of all placed items, so the change stays inside the NFP calculation. Fixed items (keep-out zones, the prime tower, and the other parts in Fill Bed) enter as already-placed items. Orca’s keep-out volumes with height ranges map naturally onto bands. Backend A folds the brim into band 0’s hard hull, so it never uses the brim-vs-brim relaxation; that only makes it more conservative than the validator.
 
+As built: until M4 adds merging, hard, soft and brim all collide, so each band is one hull of everything it prints. The up-to-32 profile bands are merged into at most six nesting bands (`footprint::nesting_bands()`), each time joining the neighbors whose merged hull grows least, which bounds a pair’s no-fit polygons at 36 small convex ones. `_Item` (`nester.hpp`) carries the bands and the item’s clearance, inflates them like its shape and caches them; each band-pair no-fit polygon is placed for the orbiting band’s top-right vertex and then shifted to the item’s own reference vertex. An item without bands, such as a keep-out zone, still collides with a banded item by its whole shape.
+
 Limit: each band is still a convex hull, so this backend can’t nest into concavities.
 
 #### Backend B: jagua-rs/sparrow (M3+)
@@ -551,9 +553,9 @@ v1 prints shared regions with the normal support role, so the preview and its le
 
 | Key | Scope | Type | Default | Notes |
 | --- | --- | --- | --- | --- |
-| `arrange_footprint_mode` | App | bool | `true` | Use sliced footprints for explicit arranges (section 6.9). |
-| `arrange_layer_aware` | App | bool | `true` | Use Z bands; off means one band (shadow). |
-| `arrange_z_clearance` | App | float, mm | `1.0` | Floored per pair at twice the larger layer height (section 6.3). |
+| `use_sliced_footprints` | App (`arrange`) | bool | `true` | Use sliced footprints for explicit arranges (section 6.9). |
+| `parts_under_overhangs` | App (`arrange`) | bool | `true` | Use height bands; off means one outline at all heights. |
+| (Z clearance) | — | mm | `1.0` | Fixed in `footprint::LayerAware` for now, floored per pair at twice the larger layer height (section 6.3); exposed as a setting once the physical test of fixture 2 has settled the default. |
 | `arrange_engine` | App | enum `hulls`, `concave` | `hulls` until M3 is stable |  |
 | `arrange_effort` | App | enum `low`, `medium`, `high` | `medium` | Concave engine only. Iteration budget. |
 | `arrange_band_tolerance` | App | percent | `10` | `tau` in band compression. |

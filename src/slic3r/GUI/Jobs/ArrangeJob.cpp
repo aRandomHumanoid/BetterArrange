@@ -338,8 +338,9 @@ bool ArrangeJob::use_footprints(Ctl &ctl)
 {
     if (m_footprints.empty() || !build_footprints(ctl))
         return false;
-    m_footprints.apply(m_selected);
-    m_footprints.apply(m_unselected);
+    const footprint::LayerAware *layer_aware = m_layer_aware ? &*m_layer_aware : nullptr;
+    m_footprints.apply(m_selected, layer_aware);
+    m_footprints.apply(m_unselected, layer_aware);
     const auto with_footprint = std::count_if(m_selected.begin(), m_selected.end(), [](const ArrangePolygon &ap) { return ap.has_footprint; });
     BOOST_LOG_TRIVIAL(info) << "Arrange: " << with_footprint << " of " << m_selected.size() << " items arranged by footprints";
     return with_footprint > 0;
@@ -760,7 +761,11 @@ void ArrangeJob::prepare()
     // FORK: footprints need a by-layer print; by-object printing and belt printers keep hulls.
     m_footprints.clear();
     m_footprint_fallback = false;
-    m_use_footprints     = m_plater->canvas3D()->get_arrange_settings().use_footprints && !params.is_seq_print && !params.is_belt;
+    const GLCanvas3D::ArrangeSettings &arrange_settings = m_plater->canvas3D()->get_arrange_settings();
+    m_use_footprints = arrange_settings.use_footprints && !params.is_seq_print && !params.is_belt;
+    m_layer_aware.reset();
+    if (m_use_footprints && arrange_settings.parts_under_overhangs)
+        m_layer_aware.emplace();
 
     //BBS update extruder params and speed table before arranging
     const Slic3r::DynamicPrintConfig& config = wxGetApp().preset_bundle->full_config();
@@ -922,8 +927,9 @@ void ArrangeJob::process(Ctl &ctl)
             m_unselected               = hull_unselected;
             params                     = hull_params;
             params.allow_rotations     = false;
-            m_footprints.apply(m_selected);
-            m_footprints.apply(m_unselected);
+            const footprint::LayerAware *layer_aware = m_layer_aware ? &*m_layer_aware : nullptr;
+            m_footprints.apply(m_selected, layer_aware);
+            m_footprints.apply(m_unselected, layer_aware);
             arrange_items();
         }
     }

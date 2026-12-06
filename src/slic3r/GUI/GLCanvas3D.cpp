@@ -2137,6 +2137,7 @@ void GLCanvas3D::load_arrange_settings()
     load_bool("avoid_extrusion_cali_region",         m_arrange_settings_fff_seq_print.avoid_extrusion_cali_region);
     // FORK: by-layer printing only; by-object printing always arranges by hulls.
     load_bool("use_sliced_footprints",               m_arrange_settings_fff.use_footprints);
+    load_bool("parts_under_overhangs",               m_arrange_settings_fff.parts_under_overhangs);
 
     //BBS: add specific arrange settings
     m_arrange_settings_fff_seq_print.is_seq_print = true;
@@ -7661,6 +7662,14 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
             imgui->tooltip(_L("Slice each part on its own first and arrange by what it really prints on the bed, "
                               "instead of its outline plus a margin for support."),
                            imgui->scaled(20.f));
+        imgui->disabled_begin(!settings_out.use_footprints);
+        if (imgui->bbl_checkbox(_L("Allow parts under overhangs"), settings_out.parts_under_overhangs))
+            appcfg->set("arrange", "parts_under_overhangs", settings_out.parts_under_overhangs);
+        if (ImGui::IsItemHovered())
+            imgui->tooltip(_L("Let a short part stand under another part's overhang when the overhang needs no support "
+                              "there and starts at least 1 mm above the short part."),
+                           imgui->scaled(20.f));
+        imgui->disabled_end();
     }
 
     // only show this option if the printer has micro Lidar and can do first layer scan
@@ -7711,6 +7720,7 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
         appcfg->erase("arrange", multi_material_key);
         appcfg->erase("arrange", avoid_extrusion_key);
         appcfg->erase("arrange", "use_sliced_footprints"); // FORK
+        appcfg->erase("arrange", "parts_under_overhangs"); // FORK
     }
     ImGui::PopStyleVar(1);
     imgui->end();

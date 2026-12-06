@@ -590,7 +590,7 @@ private:
                 collision_items.emplace_back(&item);
         }
 
-        Shapes nfps(collision_items.size());
+        std::vector<Shapes> nfps(collision_items.size()); // FORK: several per item when banded
 
         // /////////////////////////////////////////////////////////////////////
         // TODO: this is a workaround and should be solved in Item with mutexes
@@ -600,27 +600,66 @@ private:
         trsh.referenceVertex();
         trsh.rightmostTopVertex();
         trsh.leftmostBottomVertex();
+        for (size_t i = 0; i < trsh.bands.size(); ++i) // FORK: fills the band cache
+            trsh.transformedBand(i);
 
         for (Item *item : collision_items) {
             item->transformedShape();
             item->referenceVertex();
             item->rightmostTopVertex();
             item->leftmostBottomVertex();
+            for (size_t i = 0; i < item->bands.size(); ++i) // FORK
+                item->transformedBand(i);
         }
         // /////////////////////////////////////////////////////////////////////
 
         __parallel::enumerate(collision_items.begin(), collision_items.end(),
                               [&nfps, &trsh](Item *const &sh, size_t n)
         {
+            // FORK: two items with footprint bands collide only where bands near each other in height overlap.
+            if (!trsh.bands.empty() && !sh->bands.empty()) {
+                nfps[n] = bandedNfps(*sh, trsh);
+                return;
+            }
             auto& fixedp = sh->transformedShape();
             auto& orbp = trsh.transformedShape();
             auto subnfp_r = noFitPolygon<NfpLevel::CONVEX_ONLY>(fixedp, orbp);
             correctNfpPosition(subnfp_r, *sh, trsh);
-            nfps[n] = subnfp_r.first;
+            nfps[n] = { std::move(subnfp_r.first) };
         });
 
+        Shapes all;
+        for (Shapes &item_nfps : nfps)
+            for (RawShape &nfp : item_nfps)
+                all.emplace_back(std::move(nfp));
+
         RawShape innerNfp = nfpInnerRectBed(bed, trsh.transformedShape()).first;
-        return nfp::subtract({innerNfp}, nfps);
+        return nfp::subtract({innerNfp}, all);
+    }
+
+    // FORK: the no-fit polygon of two items with footprint bands: one per pair of bands near each other
+    // in height, each placed for the orbiting item's reference vertex as correctNfpPosition() does.
+    static Shapes bandedNfps(const Item &fixed, const Item &orbiter)
+    {
+        using namespace nfp;
+        Shapes     out;
+        const auto reference = orbiter.referenceVertex();
+        for (size_t i = 0; i < fixed.bands.size(); ++i) {
+            const RawShape fixed_band = fixed.transformedBand(i);
+            for (size_t j = 0; j < orbiter.bands.size(); ++j) {
+                if (!fixed.bandsMayCollide(i, orbiter, j))
+                    continue;
+                const RawShape orbiting_band = orbiter.transformedBand(j);
+                auto           result        = noFitPolygon<NfpLevel::CONVEX_ONLY>(fixed_band, orbiting_band);
+                // The orbiting band's leftmost bottom vertex touching the fixed band's rightmost top one puts
+                // its rightmost top vertex on the nfp's reference point...
+                const auto top = rightmostUpVertex(orbiting_band) + (rightmostUpVertex(fixed_band) - leftmostDownVertex(orbiting_band));
+                // ...which then moves to where the orbiting item's own reference vertex would be.
+                shapelike::translate(result.first, top - result.second + (reference - rightmostUpVertex(orbiting_band)));
+                out.emplace_back(std::move(result.first));
+            }
+        }
+        return out;
     }
 
     Shapes calcnfp(const RawShape &sliding, const Shapes &stationarys, const Box &bed, Lvl<nfp::NfpLevel::CONVEX_ONLY>)

@@ -149,11 +149,11 @@ bool FootprintRequests::build(const std::function<bool()> &canceled, const std::
     return !stop;
 }
 
-void FootprintRequests::apply(arrangement::ArrangePolygons &items) const
+void FootprintRequests::apply(arrangement::ArrangePolygons &items, const footprint::LayerAware *layer_aware) const
 {
     for (arrangement::ArrangePolygon &item : items)
         if (const footprint::FootprintLookup footprint = lookup(item.footprint_id); footprint.profile != nullptr)
-            footprint::apply_footprint(item, *footprint.profile);
+            footprint::apply_footprint(item, *footprint.profile, layer_aware);
 }
 
 footprint::FootprintLookup FootprintRequests::lookup(int id) const

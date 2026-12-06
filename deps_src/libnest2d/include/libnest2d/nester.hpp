@@ -54,6 +54,7 @@ class _Item {
     mutable bool area_cache_valid_ = false;
     mutable RawShape inflate_cache_;
     mutable bool inflate_cache_valid_ = false;
+    mutable std::vector<RawShape> band_inflate_cache_; // FORK: bands, inflated
 
     enum class Convexity: char {
         UNCHECKED,
@@ -92,6 +93,45 @@ public:
     bool is_virt_object{ false };
     bool is_wipe_tower{ false };
     bool has_tried_with_excluded{ false };
+
+    // FORK: footprint bands (docs/fork/footprint-arrange-design.md, section 6.4). Each band is a
+    // convex shape in the item's own frame, like the item's shape, with the height range it fills.
+    // Two items that both have bands keep apart only the bands within z_clearance of each other in
+    // height; the item's shape is the hull of all its bands.
+    struct Band
+    {
+        RawShape shape;
+        Coord    z_lo = 0;
+        Coord    z_hi = 0;
+    };
+    std::vector<Band> bands;
+    Coord             z_clearance = 0; // least vertical gap this item's bands need from another item's
+
+    // Whether band `a` of this item and band `b` of `other` must be kept apart.
+    bool bandsMayCollide(size_t a, const _Item &other, size_t b) const
+    {
+        const Coord gap = std::max(z_clearance, other.z_clearance);
+        return bands[a].z_lo < other.bands[b].z_hi + gap && other.bands[b].z_lo < bands[a].z_hi + gap;
+    }
+
+    // A band transformed as the item is: inflated, rotated and translated.
+    RawShape transformedBand(size_t idx) const
+    {
+        if (band_inflate_cache_.size() != bands.size()) {
+            band_inflate_cache_.clear();
+            for (const Band &band : bands) {
+                band_inflate_cache_.push_back(band.shape);
+                if (has_inflation_)
+                    sl::offset(band_inflate_cache_.back(), inflation_);
+            }
+        }
+        RawShape shape = band_inflate_cache_[idx];
+        if (has_rotation_)
+            sl::rotate(shape, rotation_);
+        if (has_translation_)
+            sl::translate(shape, translation_);
+        return shape;
+    }
 
     /// The type of the shape which was handed over as the template argument.
     using ShapeType = RawShape;
@@ -452,6 +492,7 @@ private:
 
     inline void invalidateCache() const BP2D_NOEXCEPT
     {
+        band_inflate_cache_.clear(); // FORK
         tr_cache_valid_ = false;
         lmb_valid_ = false; rmt_valid_ = false;
         area_cache_valid_ = false;

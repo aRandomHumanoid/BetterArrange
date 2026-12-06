@@ -32,14 +32,16 @@ LayerOutline layer(double z_lo, double z_hi, ExPolygons hard, ExPolygons soft = 
     return { scaled_z(z_lo), scaled_z(z_hi), std::move(hard), std::move(soft), support };
 }
 
-// A region left over after subtracting `outer` from `inner`, ignoring rounding slivers.
-bool contained(const ExPolygons &inner, const ExPolygons &outer)
+double area_of(const ExPolygons &expolygons)
 {
     double area = 0.;
-    for (const ExPolygon &e : diff_ex(inner, outer))
+    for (const ExPolygon &e : expolygons)
         area += e.area();
-    return area < double(mm(0.01)) * double(mm(0.01));
+    return area;
 }
+
+// Nothing is left after subtracting `outer` from `inner`, ignoring rounding slivers.
+bool contained(const ExPolygons &inner, const ExPolygons &outer) { return area_of(diff_ex(inner, outer)) < double(mm(0.01)) * double(mm(0.01)); }
 
 bool band_contains(const FootprintBand &band, const LayerOutline &l)
 {
@@ -261,6 +263,137 @@ TEST_CASE("The layout check finds overlapping items on a bed and nothing else", 
         volume.z_min            = 20.;
         volume.z_max            = 30.;
         CHECK(layout_collisions({ part }, { volume }, footprint_of).empty());
+    }
+}
+
+TEST_CASE("Nesting bands cover every band of the profile, in outline and in height", "[Footprint]")
+{
+    const size_t           max_bands = GENERATE(size_t(1), size_t(3), size_t(6));
+    const FootprintProfile profile   = make_profile(random_part(11u, 150), {}, BandParams{});
+
+    const std::vector<arrangement::ArrangePolygon::Band> bands = nesting_bands(profile, max_bands);
+
+    CHECK(bands.size() <= max_bands);
+    for (const FootprintBand &band : profile.bands) {
+        ExPolygons outline = band.hard;
+        append(outline, band.soft);
+        bool covered = false;
+        for (const arrangement::ArrangePolygon::Band &nesting : bands)
+            covered |= nesting.z_lo <= band.z_lo && band.z_hi <= nesting.z_hi && contained(outline, { ExPolygon(nesting.hull) });
+        CHECK(covered);
+    }
+}
+
+namespace {
+
+// A mushroom's footprint: a 10 mm stem up to 20 mm under a 30 mm cap from 20 to 25 mm.
+FootprintProfile mushroom_profile()
+{
+    FootprintProfile profile;
+    FootprintBand    stem, cap;
+    stem.z_lo = 0;
+    stem.z_hi = scaled_z(20.);
+    stem.hard = square(10., 10., 10.);
+    cap.z_lo  = scaled_z(20.);
+    cap.z_hi  = scaled_z(25.);
+    cap.hard  = square(0., 0., 30.);
+    profile.bands            = { stem, cap };
+    profile.shadow           = cap.hard;
+    profile.max_layer_height = scaled_z(0.2);
+    return profile;
+}
+
+// An 8 mm square footprint, 5 mm tall.
+FootprintProfile short_profile()
+{
+    FootprintProfile profile;
+    FootprintBand    band;
+    band.z_hi                = scaled_z(5.);
+    band.hard                = square(0., 0., 8.);
+    profile.bands            = { band };
+    profile.shadow           = band.hard;
+    profile.max_layer_height = scaled_z(0.2);
+    return profile;
+}
+
+} // namespace
+
+TEST_CASE("Short parts stand under an overhang only when arranged by height bands", "[Footprint]")
+{
+    // On a 32 mm bed the cap leaves no room beside it, so the four short parts fit only under it,
+    // in the corners the stem leaves free; the cap starts 15 mm above them.
+    const FootprintProfile mushroom = mushroom_profile(), small = short_profile();
+    const bool             banded   = GENERATE(true, false);
+    const LayerAware       layer_aware;
+    arrangement::ArrangePolygons items(5);
+    for (size_t i = 0; i < items.size(); ++i) {
+        items[i].bed_idx = 0;
+        items[i].itemid  = int(i);
+        apply_footprint(items[i], i == 0 ? mushroom : small, banded ? &layer_aware : nullptr);
+    }
+    arrangement::ArrangeParams params;
+    params.progressind = [](unsigned, std::string) {};
+
+    arrangement::arrange(items, BoundingBox(Point(0, 0), Point(mm(32.), mm(32.))), params);
+
+    size_t on_first_bed = 0;
+    for (const arrangement::ArrangePolygon &item : items)
+        on_first_bed += item.bed_idx == 0 ? 1 : 0;
+    if (banded) {
+        CHECK(on_first_bed == items.size());
+        // and no band overlaps another within the clearance
+        for (size_t i = 0; i < items.size(); ++i)
+            for (size_t j = i + 1; j < items.size(); ++j)
+                for (const auto &a : items[i].bands)
+                    for (const auto &b : items[j].bands) {
+                        if (!(a.z_lo < b.z_hi + items[i].z_clearance && b.z_lo < a.z_hi + items[i].z_clearance))
+                            continue;
+                        ExPolygon pa(a.hull), pb(b.hull);
+                        pa.rotate(items[i].rotation);
+                        pa.translate(items[i].translation);
+                        pb.rotate(items[j].rotation);
+                        pb.translate(items[j].translation);
+                        CHECK(area_of(intersection_ex({ pa }, { pb })) < double(mm(0.01)) * double(mm(0.01)));
+                    }
+    } else
+        CHECK(on_first_bed < items.size());
+}
+
+TEST_CASE("The layout check lets a short footprint stand under an overhang, clear of the stem", "[Footprint]")
+{
+    const FootprintProfile mushroom = mushroom_profile(), small = short_profile();
+    const FootprintOf      footprint_of = [&](int id) { return FootprintLookup{ id == 0 ? &mushroom : &small, 0. }; };
+    auto                   placed       = [&](int id, double x, double y, const LayerAware *layer_aware) {
+        arrangement::ArrangePolygon item;
+        item.footprint_id = id;
+        item.bed_idx      = 0;
+        apply_footprint(item, id == 0 ? mushroom : small, layer_aware);
+        item.translation = Point(mm(x), mm(y));
+        return item;
+    };
+    const LayerAware layer_aware;
+
+    SECTION("under the cap, beside the stem")
+    {
+        CHECK(layout_collisions({ placed(0, 0., 0., &layer_aware), placed(1, 1., 1., &layer_aware) }, {}, footprint_of).empty());
+    }
+    SECTION("on the stem")
+    {
+        CHECK(layout_collisions({ placed(0, 0., 0., &layer_aware), placed(1, 11., 11., &layer_aware) }, {}, footprint_of).size() == 2);
+    }
+    SECTION("under the cap without bands")
+    {
+        CHECK(layout_collisions({ placed(0, 0., 0., nullptr), placed(1, 1., 1., nullptr) }, {}, footprint_of).size() == 2);
+    }
+    SECTION("closer under the cap than the clearance")
+    {
+        // A 19.5 mm tall part reaches within 0.5 mm of the cap, short of the 1 mm clearance.
+        FootprintProfile tall = small;
+        tall.bands.front().z_hi = scaled_z(19.5);
+        const FootprintOf tall_of = [&](int id) { return FootprintLookup{ id == 0 ? &mushroom : &tall, 0. }; };
+        arrangement::ArrangePolygon near = placed(1, 1., 1., &layer_aware);
+        apply_footprint(near, tall, &layer_aware);
+        CHECK(layout_collisions({ placed(0, 0., 0., &layer_aware), near }, {}, tall_of).size() == 2);
     }
 }
 

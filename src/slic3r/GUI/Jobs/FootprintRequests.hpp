@@ -44,8 +44,9 @@ public:
     // outline.
     bool build(const std::function<bool()> &canceled, const std::function<void(size_t done, size_t total)> &progress);
 
-    // Gives every item with an available footprint that footprint's outline.
-    void apply(arrangement::ArrangePolygons &items) const;
+    // Gives every item with an available footprint that footprint's outline, and with `layer_aware`
+    // its height bands.
+    void apply(arrangement::ArrangePolygons &items, const footprint::LayerAware *layer_aware) const;
 
     footprint::FootprintLookup lookup(int id) const;
     bool                       empty() const { return m_requests.empty(); }

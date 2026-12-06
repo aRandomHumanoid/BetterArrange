@@ -730,6 +730,8 @@ public:
         bool  align_to_y_axis    = false;
         // FORK: arrange by sliced footprints (supports, brim, raft) rather than hulls.
         bool  use_footprints     = true;
+        // FORK: with footprints, let a short part stand under another part's overhang.
+        bool  parts_under_overhangs = true;
 
         // The Arrange options panel's rule between two of its options: Align to Y axis is off while auto
         // rotation is on. Returns whether that turned it off.

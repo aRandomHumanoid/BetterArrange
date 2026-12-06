@@ -96,6 +96,17 @@ struct ArrangePolygon {
     // FORK: footprint arrange (FootprintArrange/FootprintArrange.hpp).
     int       footprint_id{ -1 };      // the caller's footprint request for this item, -1 for none
     bool      has_footprint{ false };  // poly is the printed footprint: no support or brim margin needed
+    // FORK: height bands of the footprint, in poly's frame: each the convex hull of what the part
+    // prints over a height range. Two items with bands keep apart only bands within the larger
+    // z_clearance of each other in height.
+    struct Band
+    {
+        Polygon hull;
+        coord_t z_lo = 0;
+        coord_t z_hi = 0;
+    };
+    std::vector<Band> bands;
+    coord_t   z_clearance{ 0 };
     std::string name;
 
     // If empty, any rotation is allowed (currently unsupported)

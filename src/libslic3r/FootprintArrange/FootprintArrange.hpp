@@ -5,6 +5,7 @@
 #include "Footprint.hpp"
 
 #include "libslic3r/Arrange.hpp"
+#include "libslic3r/TriangleMesh.hpp"
 
 #include <cstddef>
 #include <functional>
@@ -12,10 +13,29 @@
 
 namespace Slic3r::footprint {
 
+// The 2D convex hull of the part of a mesh, placed by `trafo`, at or below height `z`, scaled.
+// Empty when nothing of the mesh is that low.
+Polygon convex_hull_2d_below(const indexed_triangle_set &its, const Transform3d &trafo, double z);
+
+// How arrange may stack items with footprints in height (design doc section 6.3).
+struct LayerAware
+{
+    size_t  max_bands   = 6;                                // hulls per item for the nester
+    coord_t z_clearance = coord_t(1. / SCALING_FACTOR);     // least vertical gap between parts
+};
+
+// Groups a profile's bands into at most `max_bands` convex hulls, merging the neighbors whose
+// merged hull grows least. Each hull covers everything its bands print.
+std::vector<arrangement::ArrangePolygon::Band> nesting_bands(const FootprintProfile &profile, size_t max_bands);
+
+// The vertical gap two parts keep: the setting, but never less than twice the larger layer height.
+coord_t z_clearance(const FootprintProfile &profile, coord_t setting);
+
 // Replaces an arrange item's outline with the convex hull of everything its part prints, in the
-// item's frame (Z rotation removed, relative to the instance offset). The profile must have been
-// built at the item's current rotation.
-void apply_footprint(arrangement::ArrangePolygon &item, const FootprintProfile &profile);
+// item's frame (Z rotation removed, relative to the instance offset). With `layer_aware`, also gives
+// it height bands, so a short part may stand under another part's overhang. The profile must have
+// been built at the item's current rotation.
+void apply_footprint(arrangement::ArrangePolygon &item, const FootprintProfile &profile, const LayerAware *layer_aware = nullptr);
 
 // How much arrange grows an item that has a footprint: half the spacing, or with automatic spacing
 // the 1 mm Orca keeps around parts without support. The footprint already holds support and brim.
@@ -33,7 +53,8 @@ using FootprintOf = std::function<FootprintLookup(int footprint_id)>;
 // grown by their inflation with round joins, which stays inside the square-joined growth the nester
 // uses, so a correct layout never fails. Returns the indices into `moved` of placed items that
 // overlap another moved item, or a fixed item they may collide with, on the same bed. Items with a
-// footprint are checked with their footprint's outline rather than its hull.
+// footprint are checked with their footprint's outline rather than its hull; two items with bands
+// collide only where the profile's bands within their z_clearance of each other overlap.
 std::vector<size_t> layout_collisions(const arrangement::ArrangePolygons &moved, const arrangement::ArrangePolygons &fixed,
                                       const FootprintOf &footprint_of);
 

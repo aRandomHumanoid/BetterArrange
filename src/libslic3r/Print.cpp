@@ -58,6 +58,7 @@
 #include "IMEXHelpers.hpp"
 #include "IMEXZones.hpp"
 #include "Print.hpp"
+#include "FootprintArrange/FootprintArrange.hpp" // FORK
 #include "BoundingBox.hpp"
 #include "Brim.hpp"
 #include "ClipperUtils.hpp"
@@ -1684,6 +1685,44 @@ void Print::validate_compacted_wipe_tower_clearance() const
     }
 }
 
+// FORK: parts at different heights, such as a short part standing under another part's overhang
+// (docs/fork/footprint-arrange-design.md, section 6.3), don't collide even where their outlines
+// overlap. The instance's outline at or below height z.
+static Polygons instance_hulls_below(const PrintInstance &inst, double z)
+{
+    const ModelInstance &mi    = *inst.model_instance;
+    const Transform3d    trafo = Geometry::assemble_transform(mi.get_offset(Z) * Vec3d::UnitZ(), mi.get_rotation(), mi.get_scaling_factor(),
+                                                              mi.get_mirror());
+    Polygons hulls;
+    for (const ModelVolume *v : inst.print_object->model_object()->volumes)
+        if (v->is_model_part()) {
+            Polygon hull = footprint::convex_hull_2d_below(v->mesh().its, trafo * v->get_matrix(), z);
+            if (hull.size() >= 3) {
+                hull.translate(inst.shift - inst.print_object->center_offset());
+                hulls.push_back(std::move(hull));
+            }
+        }
+    return hulls;
+}
+
+// FORK: whether `inst`, whose outline overlaps one of the `previous` instances', also overlaps it
+// below the shorter one's top plus the clearance arrange keeps between parts at different heights.
+static bool overlaps_in_height(const PrintInstance &inst, const Polygons &hulls,
+                               const std::vector<std::pair<const PrintInstance *, Polygons>> &previous)
+{
+    constexpr double clearance = 1.; // footprint::LayerAware::z_clearance
+    auto             top       = [](const PrintInstance &i) {
+        return i.model_instance->get_object()->instance_bounding_box(*i.model_instance).max.z();
+    };
+    for (const auto &[other, other_hulls] : previous)
+        if (!intersection(other_hulls, hulls).empty()) {
+            const double z = std::min(top(inst), top(*other)) + clearance;
+            if (!intersection(instance_hulls_below(inst, z), instance_hulls_below(*other, z)).empty())
+                return true;
+        }
+    return false;
+}
+
 //BBS
 static StringObjectException layered_print_cleareance_valid(const Print &print, StringObjectException *warning)
 {
@@ -1704,6 +1743,7 @@ static StringObjectException layered_print_cleareance_valid(const Print &print, 
     }
 
     Polygons convex_hulls_other;
+    std::vector<std::pair<const PrintInstance *, Polygons>> previous_hulls; // FORK
     // Orca: check convex hull intersection for each instance individually
     for (auto& inst : print_instances_ordered) {
         Polygons current_instance_hulls;
@@ -1733,7 +1773,8 @@ static StringObjectException layered_print_cleareance_valid(const Print &print, 
             return {message + "\n", inst->model_instance};
         }
 
-        if (!intersection(convex_hulls_other, current_instance_hulls).empty()) {
+        if (!intersection(convex_hulls_other, current_instance_hulls).empty() &&
+            overlaps_in_height(*inst, current_instance_hulls, previous_hulls)) { // FORK
             if (warning) {
                 if (warning->string.empty()) {
                     warning->string = (boost::format(L("%1% is too close to others, and collisions may be caused.")) % inst->model_instance->get_object()->name).str();
@@ -1750,6 +1791,7 @@ static StringObjectException layered_print_cleareance_valid(const Print &print, 
             }
         }
         append(convex_hulls_other, current_instance_hulls);
+        previous_hulls.emplace_back(inst, std::move(current_instance_hulls)); // FORK
     }
 
     //BBS: add the wipe tower check logic

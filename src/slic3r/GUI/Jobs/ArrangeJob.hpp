@@ -67,6 +67,7 @@ class ArrangeJob : public Job
     // FORK: footprint arrange (docs/fork/footprint-arrange-design.md).
     FootprintRequests m_footprints;
     bool              m_use_footprints{false};
+    std::optional<footprint::LayerAware> m_layer_aware; // set when parts may stand under overhangs
     bool              m_automatic{false};          // started by cloning or adding a part: slice nothing new
     bool              m_footprint_fallback{false}; // the footprint layout failed its check
 

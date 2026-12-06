@@ -1413,6 +1413,15 @@ static void process_arrangeable(const ArrangePolygon &arrpoly,
     item.vitrify_temp = arrpoly.vitrify_temp;
     item.inflation(arrpoly.inflation);
     item.filament_temp_type = arrpoly.filament_temp_type;
+    // FORK: footprint bands, clockwise like the item's shape.
+    for (const ArrangePolygon::Band &band : arrpoly.bands) {
+        Polygon hull = band.hull;
+        if (hull.is_counter_clockwise())
+            hull.reverse();
+        if (hull.size() >= 3)
+            item.bands.push_back({ ExPolygon(std::move(hull)), band.z_lo, band.z_hi });
+    }
+    item.z_clearance = arrpoly.z_clearance;
 }
 
 template<class Fn> auto call_with_bed(const Points &bed, Fn &&fn)

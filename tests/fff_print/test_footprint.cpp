@@ -187,6 +187,37 @@ TEST_CASE("Normal support clipped by the bed edge stays inside its footprint", "
     check_printed_inside(*model, config, profile_of(*model, config));
 }
 
+TEST_CASE("A short part under an overhang is not reported as too close", "[Footprint]")
+{
+    // A 6 mm cube 4 mm tall under the cap's corner, 3 mm beside the stem: their outlines overlap,
+    // but the cap starts 16 mm above the cube.
+    const DynamicPrintConfig config = config_with({ { "enable_support", "0" } });
+    Model                    model;
+    ModelObject             *mushroom_object = model.add_object();
+    mushroom_object->add_volume(mushroom());
+    mushroom_object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    ModelObject *cube_object = model.add_object();
+    cube_object->add_volume(make_cube(6., 6., 4.));
+    ModelInstance *cube = cube_object->add_instance();
+    for (ModelObject *object : model.objects)
+        object->ensure_on_bed();
+
+    // The cap's corner: the stem starts 10 mm further in.
+    const Vec3d corner = mushroom_object->instance_bounding_box(0).min;
+    auto        too_close = [&](double inset) {
+        cube->set_offset(Vec3d(corner.x() + inset, corner.y() + inset, 0.));
+        Print print;
+        print.apply(model, config);
+        std::vector<StringObjectException> warnings;
+        print.validate(&warnings);
+        return std::any_of(warnings.begin(), warnings.end(),
+                           [](const StringObjectException &w) { return w.string.find("too close") != std::string::npos; });
+    };
+
+    CHECK_FALSE(too_close(1.)); // under the cap, 3 mm from the stem
+    CHECK(too_close(12.));      // on the stem
+}
+
 TEST_CASE("A footprint key ignores where the part stands but not what changes its geometry", "[Footprint]")
 {
     const DynamicPrintConfig config   = config_with({});
