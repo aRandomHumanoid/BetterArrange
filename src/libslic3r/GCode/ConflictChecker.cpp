@@ -206,6 +206,47 @@ ExtrusionLayer getExtrusionPathsFromSupportLayer(SupportLayer *supportLayer)
     return el;
 }
 
+// FORK: the paths of `collection`, without the extrusions in `suppressed`.
+static void append_paths(const ExtrusionEntityCollection &collection, const ExtrusionSet &suppressed, ExtrusionPaths &paths)
+{
+    for (const ExtrusionEntity *entity : collection.entities) {
+        if (const auto *child = dynamic_cast<const ExtrusionEntityCollection *>(entity)) {
+            append_paths(*child, suppressed, paths);
+        } else if (is_suppressed(&suppressed, *entity)) {
+        } else if (const auto *path = dynamic_cast<const ExtrusionPath *>(entity)) {
+            paths.push_back(*path);
+        } else if (const auto *multipath = dynamic_cast<const ExtrusionMultiPath *>(entity)) {
+            append(paths, multipath->paths);
+        } else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(entity)) {
+            append(paths, loop->paths);
+        }
+    }
+}
+
+// FORK: an instance's support as printed with shared support (Support/SupportMerge.hpp): without the
+// base the shared regions print instead, and with the regions that print at the instance's origin.
+static ExtrusionLayers with_shared_support(const PrintInstance &instance, ExtrusionLayers support, const SharedSupports &shared)
+{
+    if (shared.empty())
+        return support;
+    for (ExtrusionLayer &layer : support) {
+        const SharedSupportLayer *shared_layer = shared.at(layer.layer->print_z);
+        if (shared_layer == nullptr)
+            continue;
+        const ExtrusionSet suppressed = suppressed_support(*shared_layer, instance);
+        const bool         owns       = std::any_of(shared_layer->regions.begin(), shared_layer->regions.end(),
+                                                    [&instance](const SharedSupportRegion &region) { return region.instance == &instance; });
+        if (suppressed.empty() && !owns)
+            continue;
+        layer.paths.clear();
+        append_paths(static_cast<const SupportLayer *>(layer.layer)->support_fills, suppressed, layer.paths);
+        for (const SharedSupportRegion &region : shared_layer->regions)
+            if (region.instance == &instance)
+                getExtrusionPathsFromEntity(&region.fills, layer.paths);
+    }
+    return support;
+}
+
 ObjectExtrusions getAllLayersExtrusionPathsFromObject(PrintObject *obj)
 {
     ObjectExtrusions oe;
@@ -274,12 +315,13 @@ ConflictResultOpt ConflictChecker::find_inter_of_lines_in_diff_objs(PrintObjectP
         for (size_t inst_idx = 0; inst_idx < instances.size(); ++inst_idx) {
             const PrintInstance& inst = instances[inst_idx];
             const bool is_last_instance = inst_idx + 1 == instances.size();
+            const SharedSupports &shared = obj->print()->shared_supports(); // FORK
             if (is_last_instance) {
                 conflictQueue.emplace_back_bucket(std::move(layers.perimeters), &inst, inst.shift);
-                conflictQueue.emplace_back_bucket(std::move(layers.support), &inst, inst.shift);
+                conflictQueue.emplace_back_bucket(with_shared_support(inst, std::move(layers.support), shared), &inst, inst.shift);
             } else {
                 conflictQueue.emplace_back_bucket(ExtrusionLayers(layers.perimeters), &inst, inst.shift);
-                conflictQueue.emplace_back_bucket(ExtrusionLayers(layers.support), &inst, inst.shift);
+                conflictQueue.emplace_back_bucket(with_shared_support(inst, ExtrusionLayers(layers.support), shared), &inst, inst.shift);
             }
         }
     }

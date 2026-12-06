@@ -13,12 +13,21 @@
 
 namespace Slic3r {
 
+class ExtrusionEntity;
 class PrintObject;
 
 namespace footprint {
 
 // Heights are kept scaled, so layers of different objects compare exactly.
 coord_t scaled_z(double z);
+
+// Support toolpaths are lines with gaps between them. Closing their coverage by this much, half the
+// widest gap, gives the area the support occupies without growing its outer boundary.
+float support_gap_closing(const PrintObject &object);
+
+// Adds the area `extrusion` covers to `out`. The coverage of a closed path may come out wound either
+// way, which would cancel other coverage in a union, so it is unioned on its own first.
+void append_coverage(const ExtrusionEntity &extrusion, Polygons &out);
 
 // The printed outline of one layer. XY is in the instance frame: world orientation, relative to
 // the instance offset.

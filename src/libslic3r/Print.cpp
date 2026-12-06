@@ -644,6 +644,10 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         else if (opt_key == "z_hop_types") {
             osteps.emplace_back(posDetectOverhangsForLift);
         }
+        // FORK
+        else if (opt_key == "support_merge_across_objects") {
+            steps.emplace_back(psSupportMerge);
+        }
         // The bed-zone colour scheme and the advisory margin bands are drawn from the printer
         // config but never reach the slice: compute_imex_zone_layout keeps the margin out of
         // primary_zone_box, which is the only part of the layout update_imex_slice_offset reads.
@@ -656,6 +660,10 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             // Continue with the other opt_keys to possibly invalidate any object specific steps.
         }
     }
+
+    // FORK: support merges only when printing by layer.
+    if (std::find(opt_keys.begin(), opt_keys.end(), "print_sequence") != opt_keys.end())
+        steps.emplace_back(psSupportMerge);
 
     sort_remove_duplicates(steps);
     for (PrintStep step : steps)
@@ -4254,6 +4262,12 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             if (obj->set_started(posSimplifySupportPath))
                 obj->set_done(posSimplifySupportPath);
         });
+
+    // FORK: overlapping support bases of different instances print once (support_merge_across_objects).
+    if (this->set_started(psSupportMerge)) {
+        m_shared_supports = merge_supports(*this);
+        this->set_done(psSupportMerge);
+    }
 
     // BBS
     bool has_adaptive_layer_height = false;

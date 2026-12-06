@@ -1347,6 +1347,7 @@ static std::vector<std::string> s_Preset_print_options{
     "print_extruder_id",
     "print_extruder_variant",
     "independent_support_layer_height",
+    "support_merge_across_objects", // FORK
     "support_angle",
     "support_interface_top_layers",
     "support_interface_bottom_layers",

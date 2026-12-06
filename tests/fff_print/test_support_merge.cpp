@@ -1,0 +1,176 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/ExtrusionEntityCollection.hpp"
+#include "libslic3r/Layer.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Support/SupportMerge.hpp"
+#include "libslic3r/TriangleMesh.hpp"
+
+#include <initializer_list>
+#include <sstream>
+#include <string>
+
+#include "test_helpers.hpp"
+
+using namespace Slic3r;
+
+namespace {
+
+// A 10 mm square stem, 20 mm tall, under a 30 mm square cap 5 mm thick, which needs support.
+TriangleMesh mushroom()
+{
+    TriangleMesh mesh = make_cube(10., 10., 20.);
+    TriangleMesh cap  = make_cube(30., 30., 5.);
+    cap.translate(-10.f, -10.f, 20.f);
+    mesh.merge(cap);
+    return mesh;
+}
+
+// Two copies of the mushroom whose caps are 2 mm apart. Their support, grown 3 mm past the caps,
+// overlaps in a 4 mm strip between them.
+void process_two_mushrooms(Print &print, Model &model, std::initializer_list<ConfigBase::SetDeserializeItem> items)
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "enable_support", "1" }, { "support_type", "normal(auto)" }, { "support_expansion", "3" },
+                                    { "layer_height", "0.2" }, { "initial_layer_print_height", "0.2" }, { "brim_type", "no_brim" },
+                                    { "skirt_loops", "0" }, { "gcode_label_objects", "1" } });
+    config.set_deserialize_strict(items);
+
+    ModelObject *object = model.add_object();
+    object->add_volume(mushroom());
+    object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    object->add_instance()->set_offset(Vec3d(132., 100., 0.));
+    object->ensure_on_bed();
+    print.apply(model, config);
+    print.process();
+}
+
+template<class Visit> void for_each_extrusion(const ExtrusionEntityCollection &collection, Visit &&visit)
+{
+    for (const ExtrusionEntity *entity : collection.entities)
+        if (const auto *child = dynamic_cast<const ExtrusionEntityCollection *>(entity))
+            for_each_extrusion(*child, visit);
+        else
+            visit(*entity);
+}
+
+// The length of support the print extrudes, in mm: every instance's own support but what shared
+// support prints instead, and the shared support.
+double printed_support_length(const Print &print)
+{
+    double length = 0.;
+    for (const PrintObject *object : print.objects())
+        for (const SupportLayer *layer : object->support_layers()) {
+            const SharedSupportLayer *shared = print.shared_supports().at(layer->print_z);
+            for (const PrintInstance &instance : object->instances()) {
+                const ExtrusionSet suppressed = shared != nullptr ? suppressed_support(*shared, instance) : ExtrusionSet{};
+                for_each_extrusion(layer->support_fills, [&](const ExtrusionEntity &e) {
+                    if (!is_suppressed(&suppressed, e))
+                        length += e.length();
+                });
+            }
+        }
+    for (const SharedSupportLayer &layer : print.shared_supports().layers())
+        for (const SharedSupportRegion &region : layer.regions)
+            for_each_extrusion(region.fills, [&](const ExtrusionEntity &e) { length += e.length(); });
+    return unscale<double>(length);
+}
+
+} // namespace
+
+TEST_CASE("Overlapping support bases of two instances print once", "[SupportMerge]")
+{
+    Print off_print, on_print;
+    Model off_model, on_model;
+    process_two_mushrooms(off_print, off_model, {});
+    process_two_mushrooms(on_print, on_model, { { "support_merge_across_objects", "1" } });
+
+    CHECK(off_print.shared_supports().empty());
+    REQUIRE_FALSE(on_print.shared_supports().empty());
+
+    SECTION("each replaced extrusion is plain base and lies inside the region that replaces it")
+    {
+        size_t layers_with_both = 0;
+        for (const SharedSupportLayer &layer : on_print.shared_supports().layers())
+            for (const SharedSupportRegion &region : layer.regions) {
+                REQUIRE_FALSE(region.fills.empty());
+                layers_with_both += region.replaced.size() == 2;
+                ExPolygons area = region.area;
+                translate(area, region.instance->shift);
+                const ExPolygons grown = offset_ex(area, scaled<float>(0.1) + SCALED_EPSILON);
+                for (const ReplacedSupport &replaced : region.replaced)
+                    for (const ExtrusionEntity *e : replaced.extrusions) {
+                        CHECK(e->role() == erSupportMaterial);
+                        Polylines lines = e->as_polylines();
+                        for (Polyline &line : lines)
+                            line.translate(replaced.instance->shift);
+                        CHECK(diff_pl(lines, grown).empty());
+                    }
+                for_each_extrusion(region.fills, [](const ExtrusionEntity &e) { CHECK(e.role() == erSupportMaterial); });
+            }
+        CHECK(layers_with_both > 50);
+    }
+
+    SECTION("less support is extruded")
+    {
+        const double off = printed_support_length(off_print);
+        const double on  = printed_support_length(on_print);
+        INFO("support extruded: " << off << " mm apart, " << on << " mm merged");
+        CHECK(on < 0.98 * off);
+    }
+}
+
+TEST_CASE("Shared support prints outside every object's label", "[SupportMerge]")
+{
+    Print print;
+    Model model;
+    process_two_mushrooms(print, model, { { "support_merge_across_objects", "1" } });
+    const std::string gcode = Test::gcode(print);
+
+    std::istringstream lines(gcode);
+    bool               in_object = false;
+    size_t             shared    = 0;
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind("; printing object", 0) == 0)
+            in_object = true;
+        else if (line.rfind("; stop printing object", 0) == 0)
+            in_object = false;
+        else if (line == "; printing shared support") {
+            CHECK_FALSE(in_object);
+            ++shared;
+        }
+    }
+    CHECK(shared > 50);
+}
+
+TEST_CASE("Supports merge only when asked and printing by layer", "[SupportMerge]")
+{
+    SECTION("off by default, and the G-code does not mention it")
+    {
+        Print print;
+        Model model;
+        process_two_mushrooms(print, model, {});
+        CHECK(print.shared_supports().empty());
+        const std::string gcode = Test::gcode(print);
+        CHECK(gcode.find("shared support") == std::string::npos);
+        CHECK(gcode.find("support_merge_across_objects") == std::string::npos);
+    }
+    SECTION("not by object")
+    {
+        Print print;
+        Model model;
+        process_two_mushrooms(print, model, { { "support_merge_across_objects", "1" }, { "print_sequence", "by object" } });
+        CHECK(print.shared_supports().empty());
+    }
+    SECTION("not with tree supports drawn by the slim, strong and hybrid styles")
+    {
+        Print print;
+        Model model;
+        process_two_mushrooms(print, model,
+                              { { "support_merge_across_objects", "1" }, { "support_type", "tree(auto)" }, { "support_style", "tree_hybrid" } });
+        CHECK(print.shared_supports().empty());
+    }
+}

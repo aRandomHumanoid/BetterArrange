@@ -662,7 +662,11 @@ protected:
 
     std::string     extrude_perimeters(const Print& print, const std::vector<ObjectByExtruder::Island::Region>& by_region, bool is_first_layer, bool is_infill_first, bool unsupported_loops_only = false);
     std::string     extrude_infill(const Print& print, const std::vector<ObjectByExtruder::Island::Region>& by_region, bool ironing);
-    std::string     extrude_support(const ExtrusionEntityCollection& support_fills, const ExtrusionRole support_extrusion_role);
+    // FORK: skips the extrusions in `suppressed`, which shared support prints instead.
+    std::string     extrude_support(const ExtrusionEntityCollection& support_fills, const ExtrusionRole support_extrusion_role,
+                                    const ExtrusionSet *suppressed = nullptr);
+    // FORK: prints a shared support region with its settings object's config, at its instance's origin.
+    std::string     extrude_shared_support(const Print &print, const SharedSupportRegion &region, const SupportLayer &layer);
 
     // Farthest-point timelapse: find the extrusion point farthest from camera (0,0)
     void compute_farthest_point(const std::vector<LayerToPrint> &layers, int most_used_extruder,

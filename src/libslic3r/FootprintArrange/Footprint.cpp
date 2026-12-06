@@ -19,6 +19,19 @@ namespace Slic3r::footprint {
 
 coord_t scaled_z(double z) { return coord_t(std::llround(z / SCALING_FACTOR)); }
 
+float support_gap_closing(const PrintObject &object)
+{
+    const PrintObjectConfig &config = object.config();
+    const double             gap    = std::max({ config.support_base_pattern_spacing.value, config.support_interface_spacing.value,
+                                                 config.support_bottom_interface_spacing.value });
+    return float(scaled<double>(0.5 * gap + 0.05));
+}
+
+void append_coverage(const ExtrusionEntity &extrusion, Polygons &out)
+{
+    append(out, union_(extrusion.polygons_covered_by_width(0.f)));
+}
+
 namespace {
 
 double total_area(const ExPolygons &expolygons)
@@ -44,17 +57,7 @@ void append_support_coverage(const ExtrusionEntity &entity, Polygons &hard, Poly
             append_support_coverage(*child, hard, soft);
         return;
     }
-    entity.polygons_covered_by_width(entity.role() == erSupportMaterialInterface ? hard : soft, 0.f);
-}
-
-// Support toolpaths are lines with gaps between them. Closing by half the widest gap turns their
-// coverage into the area the support occupies, without growing its outer boundary.
-float support_gap_closing(const PrintObject &object)
-{
-    const PrintObjectConfig &config = object.config();
-    const double             gap    = std::max({ config.support_base_pattern_spacing.value, config.support_interface_spacing.value,
-                                                 config.support_bottom_interface_spacing.value });
-    return float(scaled<double>(0.5 * gap + 0.05));
+    append_coverage(entity, entity.role() == erSupportMaterialInterface ? hard : soft);
 }
 
 // Fuzzy skin moves the outer wall off the slice outline by up to its thickness.

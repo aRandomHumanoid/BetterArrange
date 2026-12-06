@@ -2091,7 +2091,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
 					deleted_objects = true;
                 }
 			if (new_objects || deleted_objects)
-                update_apply_status(this->invalidate_steps({ psSkirtBrim, psWipeTower, psGCodeExport }));
+                update_apply_status(this->invalidate_steps({ psSkirtBrim, psWipeTower, psSupportMerge /* FORK */, psGCodeExport }));
             // A belt brim is clipped against the other objects on the plate (BeltBrim.cpp,
             // belt_brim_obstacles), and it is rebuilt with its object's support step: an
             // object that arrived or left changes every other brim owner's brim.

@@ -189,7 +189,7 @@ PrintBase::ApplyStatus PrintObject::set_instances(PrintInstances &&instances)
         const bool support_follows_instances = this->has_support_material() &&
             ((is_tree(m_config.support_type.value) && first_moved) || has_bed_exclude_volumes(m_print->config()));
         if ((support_follows_instances && this->invalidate_step(posSupportMaterial)) ||
-            m_print->invalidate_steps({ psSkirtBrim, psGCodeExport }) ||
+            m_print->invalidate_steps({ psSkirtBrim, psSupportMerge /* FORK */, psGCodeExport }) ||
             (! equal_length && m_print->invalidate_step(psWipeTower)))
             status = PrintBase::APPLY_STATUS_INVALIDATED;
         m_instances = std::move(instances);
@@ -1960,6 +1960,8 @@ bool PrintObject::invalidate_step(PrintObjectStep step)
     // It also decides about what the flush_into_infill / wipe_into_object / flush_into_support features will do,
     // and that too depends on many of the settings.
     invalidated |= m_print->invalidate_step(psWipeTower);
+    // FORK: which support bases overlap depends on every object's support.
+    invalidated |= m_print->invalidate_step(psSupportMerge);
     // Invalidate G-code export in any case.
     invalidated |= m_print->invalidate_step(psGCodeExport);
     return invalidated;

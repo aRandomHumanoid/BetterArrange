@@ -8510,6 +8510,17 @@ void PrintConfigDef::init_fff_params()
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionBool(false));
 
+    // FORK: docs/fork/footprint-arrange-design.md, section 6.7.
+    def = this->add("support_merge_across_objects", coBool);
+    def->label = L("Merge overlapping supports between objects");
+    def->category = L("Support");
+    def->tooltip = L("Print the support base of different objects once where it overlaps, instead of once for each object. "
+                     "Objects merge only if they use the same support filaments, style, base pattern, spacing and line width, "
+                     "and, with several filaments, don't flush into support. Normal and organic tree supports merge; "
+                     "support interface and raft never do.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("enable_prime_tower", coBool);
     def->label = L("Enable");
     def->tooltip = L("The wiping tower can be used to clean up residue on the nozzle and stabilize the chamber pressure inside the nozzle in order to avoid appearance defects when printing objects.");

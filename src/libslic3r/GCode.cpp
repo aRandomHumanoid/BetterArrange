@@ -7032,6 +7032,8 @@ LayerResult GCode::process_layer(
     // compute_farthest_point (below, gated on m_farthest_point_timelapse.enabled). Populated alongside the
     // existing support-extruder assignment; unused (and thus output-neutral) when the subsystem is off.
     std::map<std::pair<const SupportLayer *, ExtrusionRole>, unsigned int> support_filaments;
+    // FORK: the extruder printing each object's support base at this layer, for shared support.
+    std::map<const PrintObject *, unsigned int> support_base_extruders;
     std::vector<std::unique_ptr<ExtrusionEntityCollection>> split_perimeter_storage;
     bool is_anything_overridden = const_cast<LayerTools&>(layer_tools).wiping_extrusions().is_anything_overridden();
     for (const LayerToPrint &layer_to_print : layers) {
@@ -7135,6 +7137,8 @@ LayerResult GCode::process_layer(
                     support_filaments[{ &support_layer, erSupportMaterialInterface }] =
                         single_extruder ? (has_support ? support_extruder : interface_extruder) : interface_extruder;
                 }
+                if (has_support)
+                    support_base_extruders[&object] = support_extruder; // FORK
                 // Assign an extruder to the base.
                 ObjectByExtruder &obj = object_by_extruder(by_extruder, has_support ? support_extruder : interface_extruder, &layer_to_print - layers.data(), layers.size());
                 obj.support = &support_layer.support_fills;
@@ -7281,6 +7285,48 @@ LayerResult GCode::process_layer(
             } // for regions
         }
     } // for objects
+
+    // FORK: shared support (Support/SupportMerge.hpp). A region prints in the pass of the extruder that
+    // prints its settings object's base, if every instance whose base it replaces uses that extruder
+    // too; otherwise the instances print their own base.
+    const SharedSupportLayer *shared_support = single_object_instance_idx == size_t(-1) ? print.shared_supports().at(print_z) : nullptr;
+    std::vector<int>                              shared_support_extruders;
+    std::vector<const SupportLayer *>             shared_support_layers;
+    std::map<const PrintInstance *, ExtrusionSet> suppressed_by_instance;
+    if (shared_support != nullptr) {
+        const auto base_extruder = [&support_base_extruders](const PrintObject *object) {
+            const auto it = support_base_extruders.find(object);
+            return it == support_base_extruders.end() ? -1 : int(it->second);
+        };
+        const size_t      num_regions = shared_support->regions.size();
+        std::vector<bool> printed(num_regions, false);
+        shared_support_extruders.assign(num_regions, -1);
+        shared_support_layers.assign(num_regions, nullptr);
+        for (size_t i = 0; i < num_regions; ++i) {
+            const SharedSupportRegion &region   = shared_support->regions[i];
+            const int                  extruder = base_extruder(region.object);
+            const auto                 own      = std::find_if(layers.begin(), layers.end(), [&region](const LayerToPrint &l) {
+                return l.original_object == region.object && l.support_layer != nullptr;
+            });
+            if (extruder < 0 || own == layers.end() ||
+                std::find(layer_tools.extruders.begin(), layer_tools.extruders.end(), unsigned(extruder)) == layer_tools.extruders.end() ||
+                std::any_of(region.replaced.begin(), region.replaced.end(),
+                            [&](const ReplacedSupport &r) { return base_extruder(r.instance->print_object) != extruder; }))
+                continue;
+            printed[i]                  = true;
+            shared_support_extruders[i] = extruder;
+            shared_support_layers[i]    = own->support_layer;
+        }
+        for (const SharedSupportRegion &region : shared_support->regions)
+            for (const ReplacedSupport &replaced : region.replaced)
+                if (suppressed_by_instance.count(replaced.instance) == 0)
+                    if (ExtrusionSet set = suppressed_support(*shared_support, *replaced.instance, &printed); !set.empty())
+                        suppressed_by_instance.emplace(replaced.instance, std::move(set));
+    }
+    const auto suppressed_of = [&suppressed_by_instance](const PrintInstance &instance) -> const ExtrusionSet * {
+        const auto it = suppressed_by_instance.find(&instance);
+        return it == suppressed_by_instance.end() ? nullptr : &it->second;
+    };
 
     // Farthest-point timelapse: once all this layer's extrusions are grouped, find the point
     // farthest from the camera. No-op when the subsystem is disabled.
@@ -7634,6 +7680,11 @@ LayerResult GCode::process_layer(
             this->set_origin(saved_origin);
         }
 
+        // FORK: shared support printed with this extruder, outside every object's label.
+        for (size_t i = 0; i < shared_support_extruders.size(); ++i)
+            if (shared_support_extruders[i] == int(extruder_id))
+                gcode += this->extrude_shared_support(print, shared_support->regions[i], *shared_support_layers[i]);
+
         auto &filament_plan = filament_to_print_instances[extruder_id];
         std::vector<InstanceToPrint>     &instances_to_print = filament_plan.first;
         const std::vector<InstanceVisit> &instance_visits    = filament_plan.second;
@@ -7739,7 +7790,7 @@ LayerResult GCode::process_layer(
                     if (is_overridden == (print_wipe_extrusions != 0)) {
                         gcode += this->extrude_support(
                             // support_extrusion_role is erSupportMaterial, erSupportTransition, erSupportMaterialInterface or erMixed for all extrusion paths.
-                            *instance_to_print.object_by_extruder.support, support_extrusion_role);
+                            *instance_to_print.object_by_extruder.support, support_extrusion_role, suppressed_of(inst) /* FORK */);
 
                         // Make sure ironing is the last
                         if (support_extrusion_role == erMixed || support_extrusion_role == erSupportMaterialInterface) {
@@ -8136,7 +8187,7 @@ LayerResult GCode::process_layer(
                         m_need_change_layer_lift_z = true;
                     }
                     ExtrusionRole support_role = instance_to_print.object_by_extruder.support_extrusion_role;
-                    gcode += this->extrude_support(*instance_to_print.object_by_extruder.support, support_role);
+                    gcode += this->extrude_support(*instance_to_print.object_by_extruder.support, support_role, suppressed_of(inst) /* FORK */);
                     // Make sure ironing is the last (Orca names this role erIroning, not erSupportIroning).
                     if (support_role == erMixed || support_role == erSupportMaterialInterface)
                         gcode += this->extrude_support(*instance_to_print.object_by_extruder.support, erIroning);
@@ -8419,9 +8470,11 @@ void GCode::append_full_config(const Print &print, std::string &str)
         const ConfigOption *opt = cfg.option(key);
         return opt->type() == coStrings && static_cast<const ConfigOptionStrings *>(opt)->values.empty();
     };
+    // FORK: written only when on, so the G-code matches upstream's while it is off.
+    auto is_fork_key_off = [&cfg](const std::string &key) { return key == "support_merge_across_objects" && !cfg.opt_bool(key); };
     std::ostringstream ss;
     for (const std::string& key : cfg.keys()) {
-        if (!is_banned(key) && !cfg.option(key)->is_nil() && !is_empty_plugin_list(key)) {
+        if (!is_banned(key) && !cfg.option(key)->is_nil() && !is_empty_plugin_list(key) && !is_fork_key_off(key)) {
             if (key == "wipe_tower_x" || key == "wipe_tower_y") {
                 ss << std::fixed << std::setprecision(3) << "; " << key << " = " << dynamic_cast<const ConfigOptionFloats*>(cfg.option(key))->get_at(print.get_plate_index()) << "\n";
             }
@@ -9089,7 +9142,35 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
     return gcode;
 }
 
-std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fills, const ExtrusionRole support_extrusion_role)
+std::string GCode::extrude_shared_support(const Print &print, const SharedSupportRegion &region, const SupportLayer &layer)
+{
+    m_config.apply(print.default_region_config());
+    m_config.apply(region.object->config(), true);
+    m_layer                  = &layer;
+    m_object_layer_over_raft = false;
+    if (m_config.reduce_crossing_wall)
+        m_avoid_crossing_perimeters.init_layer(*m_layer);
+    m_extrusion_quality_estimator.set_current_object(region.object);
+
+    const Point                                &offset = region.instance->shift;
+    const std::pair<const PrintObject *, Point> this_object_copy(region.object, offset);
+    if (m_last_obj_copy != this_object_copy)
+        m_avoid_crossing_perimeters.use_external_mp_once();
+    m_last_obj_copy = this_object_copy;
+    this->set_origin(unscale(offset));
+    this->on_set_origin(region.object, offset);
+
+    std::string gcode;
+    if (this->config().gcode_label_objects)
+        gcode += "; printing shared support\n";
+    gcode += this->extrude_support(region.fills, erSupportMaterial);
+    if (this->config().gcode_label_objects)
+        gcode += "; stop printing shared support\n";
+    return gcode;
+}
+
+std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fills, const ExtrusionRole support_extrusion_role,
+                                   const ExtrusionSet *suppressed)
 {
     static constexpr const char* support_label            = "support material";
     static constexpr const char* support_interface_label  = "support material interface";
@@ -9129,7 +9210,8 @@ std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fill
         extrusions.reserve(support_fills.entities.size());
         for (const ExtrusionEntity* ee : support_fills.entities) {
             const auto role = ee->role();
-            if ((role == support_extrusion_role) || (support_extrusion_role == erMixed && role != erIroning)) {
+            if (((role == support_extrusion_role) || (support_extrusion_role == erMixed && role != erIroning)) &&
+                !is_suppressed(suppressed, *ee)) { // FORK
                 extrusions.emplace_back(ee);
             }
         }
@@ -9165,7 +9247,7 @@ std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fill
                 gcode += extrude_loop(*loop, label, speed_for_path(loop->length(), role, loop->paths.empty() ? nullptr : &loop->paths.front()));
             }
             else if (collection) {
-                gcode += extrude_support(*collection, support_extrusion_role);
+                gcode += extrude_support(*collection, support_extrusion_role, suppressed);
             }
             else {
                 throw Slic3r::InvalidArgument("Unknown extrusion type");
