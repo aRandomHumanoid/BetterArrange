@@ -789,7 +789,11 @@ void ArrangeJob::prepare()
     }
 
     int state = m_plater->get_prepare_state();
-    if (state == Job::JobPrepareState::PREPARE_STATE_DEFAULT) {
+    if (m_fix) { // FORK
+        only_on_partplate = true;
+        prepare_fix();
+    }
+    else if (state == Job::JobPrepareState::PREPARE_STATE_DEFAULT) {
         only_on_partplate = false;
         prepare_all();
     }
@@ -892,6 +896,10 @@ void ArrangeJob::process(Ctl &ctl)
 
     auto arrange_items = [&]() {
         update_arrange_items(m_selected, m_unselected, m_plater->config(), params);
+        // FORK: a fix keeps the parts it moves further from everything.
+        if (m_fix)
+            for (ArrangePolygon &ap : m_selected)
+                ap.inflation += m_fix->extra_spacing / 2;
 
         Points      bedpts = get_shrink_bedpts(m_plater->config(),params);
 
@@ -1007,6 +1015,60 @@ void ArrangeJob::process(Ctl &ctl)
 }
 
 ArrangeJob::ArrangeJob(bool automatic) : m_plater{wxGetApp().plater()}, m_automatic{automatic} { }
+
+// FORK
+ArrangeJob::ArrangeJob(FixRequest fix) : m_plater{wxGetApp().plater()}, m_fix{std::move(fix)} { }
+
+// FORK
+void ArrangeJob::prepare_fix()
+{
+    clear_input();
+    PartPlateList &plate_list = m_plater->get_partplate_list();
+    Model         &model      = m_plater->model();
+
+    // The plate of the first instance to move.
+    int plate_index = -1;
+    for (size_t oidx = 0; oidx < model.objects.size() && plate_index < 0; ++oidx)
+        for (size_t inst_idx = 0; inst_idx < model.objects[oidx]->instances.size(); ++inst_idx)
+            if (model.objects[oidx]->instances[inst_idx]->id() == m_fix->instances.front()) {
+                plate_index = plate_list.find_instance(int(oidx), int(inst_idx));
+                break;
+            }
+    if (plate_index < 0 || plate_list.get_plate(plate_index)->is_locked())
+        return;
+    plate_list.select_plate(plate_index);
+    PartPlate *plate    = plate_list.get_curr_plate();
+    current_plate_index = plate_index;
+
+    for (size_t oidx = 0; oidx < model.objects.size(); ++oidx) {
+        ModelObject *mo = model.objects[oidx];
+        if (is_belt_purge_prism(mo))
+            continue;
+        for (size_t inst_idx = 0; inst_idx < mo->instances.size(); ++inst_idx) {
+            ModelInstance *mi       = mo->instances[inst_idx];
+            const bool     in_plate = plate->contain_instance(int(oidx), int(inst_idx)) || plate->intersect_instance(int(oidx), int(inst_idx));
+            const bool     moves    = std::find(m_fix->instances.begin(), m_fix->instances.end(), mi->id()) != m_fix->instances.end();
+            ArrangePolygon ap       = prepare_arrange_polygon(mi, plate);
+            if (plate_list.preprocess_arrange_polygon_other_locked(int(oidx), int(inst_idx), ap, in_plate)) {
+                ap.itemid = m_locked.size();
+                m_locked.emplace_back(std::move(ap));
+                continue;
+            }
+            ArrangePolygons &cont = !mi->printable ? m_unprintable : moves ? m_selected : m_unselected;
+            ap.itemid = cont.size();
+            cont.emplace_back(std::move(ap));
+        }
+    }
+
+    if (auto wti = get_wipe_tower(*m_plater, current_plate_index)) {
+        ArrangePolygon &&ap = get_wipetower_arrange_poly(&wti, params, m_selected);
+        m_unselected.emplace_back(std::move(ap));
+    }
+    const DynamicPrintConfig &current_config  = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+    const bool                enable_wrapping = current_config.option<ConfigOptionBool>("enable_wrapping_detection")->value;
+    plate_list.preprocess_exclude_areas(m_unselected, wxGetApp().preset_bundle->full_config(), enable_wrapping, current_plate_index + 1);
+    prepare_belt_regions(current_plate_index + 1);
+}
 
 static std::string concat_strings(const std::set<std::string> &strings,
                                   const std::string &delim = "\n")

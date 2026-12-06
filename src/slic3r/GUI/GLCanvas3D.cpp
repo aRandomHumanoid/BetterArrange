@@ -13622,6 +13622,7 @@ void GLCanvas3D::_set_warning_notification(EWarning warning, bool state)
     ErrorType error = ErrorType::PLATER_WARNING;
     const ModelObject* conflictObj=nullptr;
     const ModelInstance* conflictInst=nullptr;
+    std::vector<ObjectID> conflictPair; // FORK
     switch (warning) {
     case EWarning::GCodeConflict: {
         static std::string prevConflictText;
@@ -13643,6 +13644,10 @@ void GLCanvas3D::_set_warning_notification(EWarning warning, bool state)
             if (inst2->model_instance) conflictInst = inst2->model_instance;
             else if (inst2->print_object) conflictObj = inst2->print_object->model_object();
         }
+        // FORK: two parts, rather than a part and the wipe tower, can be moved apart.
+        const PrintInstance *inst1 = reinterpret_cast<const PrintInstance *>(m_gcode_viewer.m_conflict_result.value()._obj1);
+        if (inst1 && inst2 && inst1->model_instance && inst2->model_instance)
+            conflictPair = { inst1->model_instance->id(), inst2->model_instance->id() };
         break;
     }
     case EWarning::ObjectOutside:      text = _u8L("An object is laid over the plate boundaries."); break;
@@ -13904,9 +13909,30 @@ void GLCanvas3D::_set_warning_notification(EWarning warning, bool state)
             } else {
                 notification_manager.push_slicing_serious_warning_notification(text, conflictObj ? std::vector<ModelObject const*>{conflictObj} : std::vector<ModelObject const*>{});
             }
+            // FORK: offer to move just these two parts apart, with spacing doubling from 1 mm at each try
+            // for the same pair, three times at most (design doc, section 6.8).
+            if (conflictPair.size() == 2) {
+                static std::map<std::pair<size_t, size_t>, int> tries;
+                const std::pair<size_t, size_t> key{ std::min(conflictPair[0].id, conflictPair[1].id), std::max(conflictPair[0].id, conflictPair[1].id) };
+                const int                       done = tries[key];
+                BOOST_LOG_TRIVIAL(warning) << "G-code conflict between instances " << key.first << " and " << key.second << ", " << done
+                                           << " re-arranges to fix so far";
+                notification_manager.close_notification_of_type(NotificationType::FootprintRearrangeToFix);
+                if (done < 3)
+                    notification_manager.push_notification(
+                        NotificationType::FootprintRearrangeToFix, NotificationManager::NotificationLevel::WarningNotificationLevel,
+                        _u8L("Arrange can move just these two parts apart, keeping the rest of the plate as it is."),
+                        _u8L("Re-arrange to fix"), [conflictPair, key, done](wxEvtHandler *) {
+                            ++tries[key];
+                            wxGetApp().plater()->rearrange_to_fix(conflictPair, scaled<coord_t>(double(1 << done)));
+                            return true;
+                        });
+            }
         }
-        else
+        else {
             notification_manager.close_slicing_serious_warning_notification(text);
+            notification_manager.close_notification_of_type(NotificationType::FootprintRearrangeToFix); // FORK
+        }
         break;
     case SLICING_ERROR:
         if (warning == EWarning::FilamentUnPrintableOnFirstLayer) {

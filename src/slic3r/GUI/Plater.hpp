@@ -869,6 +869,9 @@ public:
     // FORK: an arrange the user didn't ask for (after cloning or adding a sample part), which uses only
     // footprints already sliced.
     void arrange_automatically();
+    // FORK: moves the instances apart from everything else on their plate, with extra spacing, to fix
+    // a G-code conflict between them (docs/fork/footprint-arrange-design.md, section 6.8).
+    void rearrange_to_fix(const std::vector<ObjectID> &instances, coord_t extra_spacing);
     // Auto-Orient in the background: `objects` when given, an empty list standing for every object, else the selection.
     void orient(std::optional<std::vector<int>> objects = std::nullopt);
     void find_new_position(const ModelInstancePtrs  &instances);

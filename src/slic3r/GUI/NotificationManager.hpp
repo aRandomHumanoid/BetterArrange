@@ -203,6 +203,8 @@ enum class NotificationType
     // One aggregate notice that installed OrcaCloud plugins have updates. "More" opens the
     // Plugins dialog, where the updates can be installed.
     OrcaCloudPluginUpdateAvailable,
+    // FORK: two parts' G-code conflicts; offers to re-arrange just those parts (design doc, section 6.8).
+    FootprintRearrangeToFix,
     NotificationTypeCount
 
 };

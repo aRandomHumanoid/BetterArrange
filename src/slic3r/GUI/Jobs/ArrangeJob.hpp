@@ -31,6 +31,16 @@ void set_arrange_polygon_bed_exclusion_extruders(arrangement::ArrangePolygon &po
 
 class ArrangeJob : public Job
 {
+public:
+    // FORK: re-arrange to fix a G-code conflict (docs/fork/footprint-arrange-design.md, section 6.8):
+    // the instances move, the other parts on their plate stay, and the moved parts keep extra spacing.
+    struct FixRequest
+    {
+        std::vector<ObjectID> instances;
+        coord_t               extra_spacing = 0;
+    };
+
+private:
     using ArrangePolygon = arrangement::ArrangePolygon;
     using ArrangePolygons = arrangement::ArrangePolygons;
 
@@ -72,6 +82,9 @@ class ArrangeJob : public Job
     std::optional<footprint::LayerAware> m_layer_aware; // set when parts may stand under overhangs
     bool              m_automatic{false};          // started by cloning or adding a part: slice nothing new
     bool              m_footprint_fallback{false}; // the footprint layout failed its check
+    std::optional<FixRequest> m_fix;               // set when re-arranging to fix a conflict
+    // Arranges the fix's instances on their plate around its other parts.
+    void prepare_fix();
 
     PartPlate *plate_of(const ModelInstance &instance);
     // Slices the footprints not in the cache, with progress. Returns false if canceled.
@@ -112,6 +125,8 @@ public:
 
     // FORK: `automatic` for arranges the user didn't ask for, which use only cached footprints.
     explicit ArrangeJob(bool automatic = false);
+
+    explicit ArrangeJob(FixRequest fix); // FORK
 
     int status_range() const
     {

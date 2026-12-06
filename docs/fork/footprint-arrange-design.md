@@ -631,6 +631,17 @@ Tests (`tests/fff_print/test_support_merge.cpp`): two copies of a mushroom whose
 - **Before applying.** The independent check in section 6.3, after rotated and re-plated items have been re-sliced (section 6.4), is the main safeguard.
 - **After slicing.** Orca’s existing G-code conflict check runs as usual, with the suppression rules from section 6.7. A conflict between arranged parts here means a profile didn’t match what printed, most likely a config mismatch in a footprint print (section 6.1) or a brim difference (V3). The pair’s profiles are logged for diagnosis, and a notification lists the pairs and offers a “Re-arrange to fix” action. That action re-places the conflicting parts with all other parts fixed, adding extra spacing for those pairs (doubling from 1 mm, at most three times).
 
+As built (M5):
+
+- **Notification.** When the G-code conflict check reports two parts, as opposed to a part and the wipe tower, the Preview shows a second notification beside Orca's serious warning: "Arrange can move just these two parts apart, keeping the rest of the plate as it is." Its link, "Re-arrange to fix", calls `Plater::rearrange_to_fix()`. The conflict is logged with both instances' ids.
+- **Fix mode.** `Plater::rearrange_to_fix()` starts `ArrangeJob` in fix mode (`ArrangeJob::FixRequest`):
+  - It selects the plate of the first conflicting instance; a locked plate is left alone.
+  - The two instances are the moving items. Every other part on the plate is fixed, along with the plate's wipe tower and exclusion areas, and other plates are locked.
+  - Everything else works as in a normal arrange: footprints, backend B and the check.
+- **Spacing.** The moving parts keep extra spacing: 1 mm on the first fix of a pair, then 2 mm, then 4 mm. After three tries the link isn't offered again. Tries are counted per pair of instance ids for the session.
+- **Profiles.** The pair's footprint profiles aren't dumped yet; the log has the conflict and the instances.
+- **Checked** end to end through the MCP harness: two overlapping cubes slice with the conflict warning and the "Re-arrange to fix" notification. The harness can't click a notification's link, so the fix itself was checked by reading the code: it reuses the single-plate arrange's frame conversion and `finalize`.
+
 ### 6.9 UI
 
 **Arrange settings popup:**

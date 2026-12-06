@@ -23198,6 +23198,16 @@ void Plater::arrange_automatically()
     }
 }
 
+// FORK
+void Plater::rearrange_to_fix(const std::vector<ObjectID> &instances, coord_t extra_spacing)
+{
+    auto &w = get_ui_job_worker();
+    if (instances.empty() || !w.is_idle())
+        return;
+    p->take_snapshot(_u8L("Re-arrange to fix"));
+    replace_job(w, std::make_unique<ArrangeJob>(ArrangeJob::FixRequest{ instances, extra_spacing }));
+}
+
 void Plater::set_current_canvas_as_dirty()
 {
     p->set_current_canvas_as_dirty();
