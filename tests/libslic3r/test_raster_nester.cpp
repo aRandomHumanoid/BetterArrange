@@ -202,3 +202,16 @@ TEST_CASE("The raster nester overlaps support bases only where they merge", "[Fo
     CHECK((scene.plates() == 1) == merge);
     CHECK(layout_collisions(scene.items, {}, scene.footprint_of(), &layer_aware).empty());
 }
+
+TEST_CASE("Higher nesting effort means a finer grid and more height slabs", "[Footprint][Raster]")
+{
+    for (const bool rotations : { false, true }) {
+        const RasterOptions low = raster_options(0, rotations), medium = raster_options(1, rotations), high = raster_options(2, rotations);
+        CHECK(low.cells < medium.cells);
+        CHECK(medium.cells < high.cells);
+        CHECK(low.max_slabs < medium.max_slabs);
+        CHECK(medium.max_slabs < high.max_slabs);
+        CHECK(raster_options(7, rotations).cells == high.cells);
+    }
+    CHECK(raster_options(1, true).cells < raster_options(1, false).cells);
+}

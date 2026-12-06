@@ -765,9 +765,12 @@ void ArrangeJob::prepare()
     const GLCanvas3D::ArrangeSettings &arrange_settings = m_plater->canvas3D()->get_arrange_settings();
     m_use_footprints = arrange_settings.use_footprints && !params.is_seq_print && !params.is_belt;
     m_layer_aware.reset();
-    if (m_use_footprints && arrange_settings.parts_under_overhangs)
+    if (m_use_footprints && arrange_settings.parts_under_overhangs) {
         m_layer_aware.emplace();
+        m_layer_aware->z_clearance = scaled<coord_t>(arrange_settings.overhang_clearance);
+    }
     m_concave_nesting = m_use_footprints && arrange_settings.concave_nesting;
+    m_nesting_effort  = arrange_settings.nesting_effort;
 
     //BBS update extruder params and speed table before arranging
     const Slic3r::DynamicPrintConfig& config = wxGetApp().preset_bundle->full_config();
@@ -924,11 +927,9 @@ void ArrangeJob::process(Ctl &ctl)
 
         const ArrangePolygons before = imex.active() ? m_selected : ArrangePolygons();
         if (by_raster && bedpts.size() >= 3) {
-            // Rotations multiply the rasters per part, so they get a coarser grid (design doc, section 6.4).
-            footprint::RasterOptions options;
-            options.cells = params.allow_rotations ? 640 : 960;
             footprint::raster_arrange(m_selected, m_unselected, Polygon(bedpts), params,
-                                      [this](int id) { return m_footprints.lookup(id); }, options);
+                                      [this](int id) { return m_footprints.lookup(id); },
+                                      footprint::raster_options(m_nesting_effort, params.allow_rotations));
         }
         else
             arrangement::arrange(m_selected, m_unselected, bedpts, params);

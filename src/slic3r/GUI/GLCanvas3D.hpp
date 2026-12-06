@@ -734,6 +734,10 @@ public:
         bool  parts_under_overhangs = true;
         // FORK: with footprints, nest by the parts' real outlines (raster nester) rather than their hulls.
         bool  concave_nesting = true;
+        // FORK: the concave nester's effort: 0 low, 1 medium, 2 high.
+        int   nesting_effort = 1;
+        // FORK: the least vertical gap between a part and an overhang it stands under, in mm.
+        float overhang_clearance = 1.f;
 
         // The Arrange options panel's rule between two of its options: Align to Y axis is off while auto
         // rotation is on. Returns whether that turned it off.

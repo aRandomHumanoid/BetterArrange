@@ -1376,6 +1376,17 @@ void Nester::run()
 
 } // namespace
 
+RasterOptions raster_options(int effort, bool rotations)
+{
+    static constexpr size_t cells[2][3] = { { 640, 960, 1280 }, { 480, 640, 960 } };
+    static constexpr size_t slabs[3]    = { 2, 4, 6 };
+    const int     level = std::clamp(effort, 0, 2);
+    RasterOptions options;
+    options.cells     = cells[rotations ? 1 : 0][level];
+    options.max_slabs = slabs[level];
+    return options;
+}
+
 void raster_arrange(ArrangePolygons &items, const ArrangePolygons &excludes, const Polygon &bed, const ArrangeParams &params,
                     const FootprintOf &footprint_of, const RasterOptions &options)
 {

@@ -20,6 +20,10 @@ struct RasterOptions
     size_t max_classes = 3;   // support merge classes with grids of their own; the rest don't merge
 };
 
+// The options for an effort level, 0 (low) to 2 (high). Rotations multiply the rasters per part, so
+// they get coarser grids (design doc, section 6.4).
+RasterOptions raster_options(int effort, bool rotations);
+
 // Places `items` like arrangement::arrange(): fills in their translation, rotation and bed_idx,
 // with bed_idx UNARRANGED for items that fit no plate. The excludes are fixed obstacles on their
 // bed_idx. Items with a footprint are placed by its real outlines: per band, as height slabs, when

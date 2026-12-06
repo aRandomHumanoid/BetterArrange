@@ -68,6 +68,7 @@ class ArrangeJob : public Job
     FootprintRequests m_footprints;
     bool              m_use_footprints{false};
     bool              m_concave_nesting{false};    // footprints go to the raster nester
+    int               m_nesting_effort{1};         // the raster nester's effort, 0 to 2
     std::optional<footprint::LayerAware> m_layer_aware; // set when parts may stand under overhangs
     bool              m_automatic{false};          // started by cloning or adding a part: slice nothing new
     bool              m_footprint_fallback{false}; // the footprint layout failed its check

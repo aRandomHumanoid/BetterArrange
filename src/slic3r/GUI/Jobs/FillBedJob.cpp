@@ -55,9 +55,11 @@ void FillBedJob::prepare()
     const GLCanvas3D::ArrangeSettings &arrange_settings = m_plater->canvas3D()->get_arrange_settings();
     m_use_footprints  = arrange_settings.use_footprints && !params.is_seq_print && !params.is_belt;
     m_concave_nesting = m_use_footprints && arrange_settings.concave_nesting;
+    m_nesting_effort  = arrange_settings.nesting_effort;
     m_layer_aware.reset();
     if (m_use_footprints && arrange_settings.parts_under_overhangs) {
         m_layer_aware.emplace();
+        m_layer_aware->z_clearance       = scaled<coord_t>(arrange_settings.overhang_clearance);
         m_layer_aware->merge_supports    = wxGetApp().preset_bundle->full_config().opt_bool("support_merge_across_objects");
         m_layer_aware->several_filaments = wxGetApp().preset_bundle->filament_presets.size() > 1;
     }
@@ -415,9 +417,8 @@ bool FillBedJob::fill_by_footprints(Ctl &ctl)
     m_bedpts = get_shrink_bedpts(m_plater->config(), params);
     const auto lookup = [this](int id) { return m_footprints.lookup(id); };
     if (m_concave_nesting && params.compacted_tower_growth < 0 && m_bedpts.size() >= 3) {
-        footprint::RasterOptions options;
-        options.cells = params.allow_rotations ? 640 : 960;
-        footprint::raster_arrange(m_selected, m_unselected, Polygon(m_bedpts), params, lookup, options);
+        footprint::raster_arrange(m_selected, m_unselected, Polygon(m_bedpts), params, lookup,
+                                  footprint::raster_options(m_nesting_effort, params.allow_rotations));
     } else
         arrangement::arrange(m_selected, m_unselected, m_bedpts, params);
     if (ctl.was_canceled())

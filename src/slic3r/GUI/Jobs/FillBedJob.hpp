@@ -40,6 +40,7 @@ class FillBedJob : public Job
     FootprintRequests                    m_footprints;
     bool                                 m_use_footprints{false};
     bool                                 m_concave_nesting{false};
+    int                                  m_nesting_effort{1};
     std::optional<footprint::LayerAware> m_layer_aware;
 
     // Places the copies by footprints. Returns false when that didn't work out (canceled, nothing to

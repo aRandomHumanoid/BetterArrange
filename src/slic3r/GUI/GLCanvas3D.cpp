@@ -2139,6 +2139,10 @@ void GLCanvas3D::load_arrange_settings()
     load_bool("use_sliced_footprints",               m_arrange_settings_fff.use_footprints);
     load_bool("parts_under_overhangs",               m_arrange_settings_fff.parts_under_overhangs);
     load_bool("concave_nesting",                     m_arrange_settings_fff.concave_nesting);
+    load_float("overhang_clearance",                 m_arrange_settings_fff.overhang_clearance);
+    float effort = float(m_arrange_settings_fff.nesting_effort);
+    load_float("nesting_effort",                     effort);
+    m_arrange_settings_fff.nesting_effort = std::clamp(int(std::lround(effort)), 0, 2);
 
     //BBS: add specific arrange settings
     m_arrange_settings_fff_seq_print.is_seq_print = true;
@@ -7676,6 +7680,30 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
             imgui->tooltip(_L("Arrange by the parts' real outlines, holes included, so parts can sit in each other's "
                               "gaps and openings."),
                            imgui->scaled(20.f));
+        imgui->disabled_begin(!settings_out.concave_nesting);
+        int effort = std::clamp(settings_out.nesting_effort, 0, 2);
+        if (imgui->combo(_L("Nesting effort"), { _u8L("Low"), _u8L("Medium"), _u8L("High") }, effort)) {
+            settings_out.nesting_effort = effort;
+            appcfg->set("arrange", "nesting_effort", std::to_string(effort));
+        }
+        if (ImGui::IsItemHovered())
+            imgui->tooltip(_L("Higher effort nests parts closer and takes longer."), imgui->scaled(20.f));
+        imgui->disabled_end();
+        imgui->disabled_begin(!settings_out.parts_under_overhangs);
+        ImGui::AlignTextToFramePadding();
+        imgui->text(_L("Clearance under overhangs"));
+        ImGui::SameLine();
+        ImGui::PushItemWidth(imgui->scaled(4.f));
+        if (ImGui::BBLDragFloat("##overhang_clearance", &settings_out.overhang_clearance, 0.05f, 0.f, 0.f, "%.2f mm")) {
+            settings_out.overhang_clearance = std::max(0.2f, settings_out.overhang_clearance);
+            appcfg->set("arrange", "overhang_clearance", float_to_string_decimal_point(settings_out.overhang_clearance));
+        }
+        ImGui::PopItemWidth();
+        if (ImGui::IsItemHovered())
+            imgui->tooltip(_L("The least height between the top of a part and an overhang above it. Never less than "
+                              "two layers."),
+                           imgui->scaled(20.f));
+        imgui->disabled_end();
         imgui->disabled_end();
     }
 
@@ -7729,6 +7757,8 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
         appcfg->erase("arrange", "use_sliced_footprints"); // FORK
         appcfg->erase("arrange", "parts_under_overhangs"); // FORK
         appcfg->erase("arrange", "concave_nesting");       // FORK
+        appcfg->erase("arrange", "nesting_effort");        // FORK
+        appcfg->erase("arrange", "overhang_clearance");    // FORK
     }
     ImGui::PopStyleVar(1);
     imgui->end();
