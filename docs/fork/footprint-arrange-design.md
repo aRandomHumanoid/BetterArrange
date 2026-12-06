@@ -4,7 +4,7 @@
 
 |  |  |
 | --- | --- |
-| Status | Draft for review (revision 2.2) |
+| Status | Draft for review (revision 2.3) |
 | Date | 22 October 2026 |
 | Revised | 5 December 2026 (see Appendix C) |
 | Base | [OrcaSlicer/OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) `main`, after v2.5.3 (28 November 2026); pin to a specific commit before M0 |
@@ -62,6 +62,26 @@ This is sound because every position-dependent step found in Orca only removes g
 > **Assumption A1′ (verified, with exceptions):** an object’s support and brim geometry at any bed position is contained in the geometry generated at a canonical position with bed clipping and exclusion volumes disabled. Exceptions: brim width rounding and the first-layer walls of tree supports use the *first* object’s brim flow, and a “Default” support filament depends on every object’s extruders. Footprint prints take those plate-level inputs explicitly (section 6.1).
 
 Moving an instance in XY keeps its slices, perimeters and infill, but not always its supports. `PrintObject::set_instances` re-runs tree and organic supports when the object’s first instance moves, and every support type when bed exclusion volumes are configured. Belt printers re-slice every object on any move (V1). Applying an arrangement to a plate that’s already sliced is therefore cheap for normal supports, and costs one support pass per moved object for tree and organic supports.
+
+### 2.4 Related work
+
+Checked on 6 December 2026. Nothing found combines these features, but parts of the plan overlap with work in progress:
+
+| Work | Status | Overlaps with | Differs from this plan |
+| --- | --- | --- | --- |
+| [Bambu Studio #13037](https://github.com/bambulab/BambuStudio/pull/13037): raster nester with real outlines and holes. It also slices each object that can get supports on its own and arranges around the top view of its supports, cached. About 1,800 added lines. | Open since 7 November 2026, not yet reviewed; Bambu Studio only | Footprint prints and M1; option C | One outline for all heights, so no tucking under overhangs. Brim isn’t mentioned. Its supports-only slice skips perimeters, which Orca’s tree supports read (V10). No merging. |
+| [Bambu Studio #12119](https://github.com/bambulab/BambuStudio/pull/12119) and its Orca port [#16429](https://github.com/OrcaSlicer/OrcaSlicer/pull/16429): a sparrow (Rust) second pass on true outlines, with holes and free rotation, kept only when it saves plates. About 6,300 added lines. | #12119 open since October 2026; #16429 closed on 26 November 2026 until Bambu Studio merges | Backend B, the Rust crate and its build integration | Mesh outlines only; no supports or brims. |
+| Branches `pr/arrange-support-needed` and `pr/arrange-support-directional` on the fork of Orca contributor Art-Porto, who offered to fix [#11829](https://github.com/OrcaSlicer/OrcaSlicer/issues/11829) | Unpublished, from 16 November 2026; no pull request | M1’s aim: stop giving every part the tree-support margin | Estimated margins by support type and side, not sliced geometry. |
+| Orca issues [#11829](https://github.com/OrcaSlicer/OrcaSlicer/issues/11829), [#17595](https://github.com/OrcaSlicer/OrcaSlicer/issues/17595), [#7517](https://github.com/OrcaSlicer/OrcaSlicer/issues/7517) | Open | Demand for G1 and G4 | On #17595 a contributor calls overlapping supports from separate objects a known limitation. |
+
+No other slicer was found to arrange around real supports or to merge supports across objects; users have asked for both in the PrusaSlicer and Cura communities.
+
+What this means for the plan:
+
+- **Backend B** should build on whichever concave nester reaches Orca, #12119’s sparrow pass or #13037’s raster nester, by adding height bands, rather than starting from scratch. M3 waits for that (section 10).
+- **M1** solves the same problem as Art-Porto’s planned fix and the support part of #13037. Coordinate on #11829 before offering M1 upstream.
+- **#13037’s per-object support slicing** is the same idea as footprint prints. Compare its supports-only slice with a full footprint print on tree supports, given V10.
+- **Review code quality before reusing any of it.** None of this work has been reviewed or merged upstream, and the two pull requests are large. Before building on a pull request or branch, review it the way an upstream reviewer would: against Orca’s conventions (`AGENTS.md`), for tests, for licence, for unnecessary code, and for how much it changes shared files.
 
 ---
 
@@ -370,6 +390,8 @@ Limit: each band is still a convex hull, so this backend can’t nest into conca
 
 #### Backend B: jagua-rs/sparrow (M3+)
 
+> Upstream work on concave nesting (section 2.4) may give this backend a base to build on, after a code-quality review. The design below stands if none lands.
+
 - **Packaging.** A Rust static library under `src/rust/footprint_nester/`, built through Corrosion (CMake integration for Cargo) and exposed through a small C ABI with a cbindgen-generated header. Polygons cross the boundary as flat arrays of millimeter coordinates.
 - **Composite items.** As far as we know, jagua-rs handles one simple polygon per item (V6). The crate extends its collision engine with composite items: an item is a set of simple polygons that move rigidly together, each tagged with a height range and a class (hard, soft or brim). That one mechanism covers bands, outlines with several islands, and polygons with holes, which are split into simple pieces before crossing the C ABI. Collisions between shapes follow section 6.3, with soft-vs-soft decided by the merge table. This patches jagua-rs, so the crate vendors a patched copy, and the extension is offered upstream. This is the largest technical risk, so M3 starts with a spike that validates composite items, including performance with many shapes per item.
 - **Fixed bed.** sparrow is built for strip packing, where it repeatedly solves “do these items fit in this container?” and shrinks the container. A plate is already a fixed container, so the fork runs that feasibility search directly against the bed. For a compact layout, it then shrinks a virtual region inside the bed (centered, or anchored to a corner per the alignment setting) until the effort budget runs out.
@@ -384,7 +406,7 @@ Limit: each band is still a convex hull, so this backend can’t nest into conca
 | --- | --- | --- | --- | --- |
 | A: libnest2d, banded hulls | No | Fast | Low | Default through M2. Remains the fallback when the Rust backend is disabled or fails the check. |
 | B: jagua-rs/sparrow | Yes | Seconds, by effort level | High | Target engine from M3. |
-| C: Raster grid with FFT collision search | Yes, to grid resolution | Fast | Medium | Fallback if composite items on jagua-rs prove impractical. Rasters handle islands and holes with no extra work. |
+| C: Raster grid with FFT collision search | Yes, to grid resolution | Fast | Medium | Fallback if composite items on jagua-rs prove impractical. Rasters handle islands and holes with no extra work. Bambu Studio #13037 implements one (section 2.4). |
 | D: Exact integer programming | Yes | Small instances only | High | Rejected for interactive use. |
 
 ### 6.5 Bed and fixed items
@@ -615,7 +637,7 @@ Print the fixture scenes on at least one bed-slinger and one CoreXY printer. Con
 | M0: Plumbing | Resolve V5, V9 and V12 (V1–V4 and V10 are done). Footprint-print entry point on `Print`, concurrent footprint prints, profile builder and cache, footprint overlay. | Profiles shown correctly for all fixtures, including fixture 9; first-arrange time measured on the fixtures; no change in arrange behavior; section 12.1 updated. |
 | M1: First-layer footprints | Backend A inside the existing pipeline, one convex polygon per item (hull of shadow, first-layer soft outline and brim); support-type margins replaced by the arrange spacing for profiled items; `LayoutValidator` for single-band profiles. | No first-layer conflicts on fixtures 1, 7, 8 and 9; every existing arrange constraint from V2 still holds; every layout passes the independent check (G5). |
 | M2: Z bands | Banded no-fit polygons with Z clearance in backend A; `LayoutValidator` extended to bands. | Fixture 2 tucks short parts under overhangs at the configured clearance; density gain over M1 measured for several `tau` values. |
-| M3: Concave engine | Spike on composite items first (V6). Rust crate, effort budget, determinism, C ABI, build integration. | Denser than backend A on fixtures 2 and 3 at Medium effort; deterministic across runs and across save and reopen; passes the independent check. |
+| M3: Concave engine | Waits for a concave nester to reach Orca (#12119 or #13037, section 2.4); review its code quality first. Then add height bands, the effort budget and determinism to it. If none lands, build the Rust crate as described, starting with a spike on composite items (V6). | Denser than backend A on fixtures 2 and 3 at Medium effort; deterministic across runs and across save and reopen; passes the independent check. |
 | M4: Support merging | Resolve V7, V8 and V11. `psSupportMerge`, shared predicate, per-instance suppression, standalone fill, labels, conflict checker. | Fixtures 1 and 10 print with touching support bases and no conflicts; label tests pass in every mode. |
 | M5: Repair and polish | Local re-arrange action, notifications, Fill Bed with footprints, background profiles, docs. | Property test passes on a large random set. |
 
@@ -673,6 +695,7 @@ M1 is useful on its own and is the best candidate to offer upstream. It leaves l
 | License compatibility | Distribution risk | Orca is AGPL-3.0, jagua-rs is MPL-2.0, sparrow is MIT. These are generally considered compatible, but get a proper review before shipping. |
 | Cancel-object behavior differs by firmware | Unsupported overhangs after a cancel | Emit shared regions outside object labels; test each label mode (V8). |
 | Very large plates (200+ parts) | Slow arrange | Band cap, shadow-first checks, effort levels, wall-clock cap. |
+| Overlapping upstream work lands first, or reused code is poor | M1 or M3 partly redundant; inherited defects | Coordinate on #11829; build on what lands; review code quality before reuse (section 2.4). |
 
 ### 12.3 Open questions
 
@@ -685,6 +708,7 @@ M1 is useful on its own and is the best candidate to offer upstream. It leaves l
 - How should backend B reproduce Orca’s plate rules, which are order-dependent penalties rather than groups? One option: backend B nests one plate at a time, and C++ picks the parts offered to each plate with the existing rules.
 - Should arranging a selection, with unselected parts fixed, be added? It would let parts tuck under parts that stay put, but it’s new behavior for Orca users.
 - Possibly worth reporting upstream (to confirm): supports read perimeters and the surface types set by prepare-infill, but changes to those steps don’t appear to invalidate supports (`PrintObject.cpp`).
+- Which concave nester will Orca adopt, #12119’s sparrow pass or #13037’s raster nester, and would its authors or Orca’s maintainers accept height bands on top?
 
 ---
 
@@ -743,3 +767,4 @@ Checked against upstream commit `4d714aa04` (V4).
 | 2 | 5 December 2026 | Footprint prints replace slicing in the plate’s `Print` (6.1). Brim taken from Orca’s brim step instead of estimated (6.2). Z clearance for layer-aware collisions (6.3). Exact per-layer check replaced by an independent band check, with rotated and re-plated items re-sliced before applying (6.3, 6.4). One merge predicate shared by arrange and the merge pass, comparing actual support layer heights (6.7). Iteration-based effort budget and content-based seed (6.4, G7). Composite items in the Rust crate (6.4). Per-instance suppression at G-code export, standalone fill, conflict checker changes (6.7). Bambu M624/M625 labels (6.7). Normalized G6 comparison (9). Backend A moved into the existing pipeline; M1 needs no libnest2d change (6.4). Namespace `Slic3r::footprint`. Verification items (12.1). |
 | 2.1 | 5 December 2026 | Brim around supports counts as soft, and `psSupportMerge` runs before the brim step so a merged region gets one brim (4, 6.2, 6.7). Footprint prints are step-limited, run two at a time, and can optionally run in the background (6.1, V10). Merge signature uses the resolved support extruder (6.7). Proposed position of shared regions in the layer (6.7, V11). Prime tower margin (6.5, V12). `LayoutValidator` moved to M1 (10). Bed type added to V5. Flowchart: legacy arrange applies its result; brim runs after the merge (5). Base updated to `OrcaSlicer/OrcaSlicer` after v2.5.3. |
 | 2.2 | 5 December 2026 | Results of V1–V4 and V10 against `4d714aa04`. Section 2.1 rewritten: support-type margins, no brim modeling, 45° rotations, order-dependent plate rules, more keep-out zones, selection ignored. A1′ restated as containment with clipping off; XY moves re-run tree and organic supports (2.3, 6.6). Footprint prints run perimeters and prepare-infill through a fork entry point, with clipping off and plate-level inputs passed in (6.1). Support brims are part of the support, so the merge step no longer moves before the brim step, and brim vs brim never collides (6.3, 6.7). Backend A integration points named (6.4). Plate rules, scope of an arrange and keep-out zones corrected (6.5). Belt printers and arranging a selection added to non-goals. Status column in 12.1. |
+| 2.3 | 6 December 2026 | Related work (2.4): overlapping pull requests and branches, with a code-quality review before reusing any of them. M3 waits for a concave nester to reach Orca (6.4, 10). |
