@@ -14,6 +14,7 @@ add_executable(${_TEST_NAME}_tests
 	test_fan_mover.cpp
 	test_fill.cpp
 	test_footprint.cpp
+	test_footprint_property.cpp
 	test_flow.cpp
 	test_gcode_processor.cpp
 	test_gcode_statistics.cpp

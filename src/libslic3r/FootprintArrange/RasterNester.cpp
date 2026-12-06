@@ -24,6 +24,7 @@
 #include <memory>
 #include <random>
 #include <set>
+#include <tuple>
 #include <utility>
 #include <vector>
 #ifdef _MSC_VER
@@ -383,9 +384,9 @@ struct BinResult
     int                    strategy = -1;
 };
 
-// The merge class of items whose soft outlines may overlap: the same signature and the same support
+// The merge class of items whose soft outlines may overlap: the same signature, raft top and support
 // layers, so arrangement::support_layers_match() holds for any two of their bands.
-using ClassKey = std::pair<uint64_t, std::vector<std::pair<coord_t, coord_t>>>;
+using ClassKey = std::tuple<uint64_t, coord_t, std::vector<std::pair<coord_t, coord_t>>>;
 
 class Nester
 {
@@ -491,7 +492,7 @@ int Nester::merge_class(const ArrangePolygon &ap) const
 {
     if (ap.merge_signature == 0 || !ap.support_layers)
         return -1;
-    const auto it = m_classes.find(ClassKey{ ap.merge_signature, *ap.support_layers });
+    const auto it = m_classes.find(ClassKey{ ap.merge_signature, ap.merge_floor, *ap.support_layers });
     return it == m_classes.end() ? -1 : it->second;
 }
 
@@ -508,7 +509,7 @@ void Nester::setup_layers()
     const auto collect = [&](const ArrangePolygon &ap) {
         m_clearance = std::max(m_clearance, ap.z_clearance);
         if (ap.merge_signature != 0 && ap.support_layers)
-            ++class_count[ClassKey{ ap.merge_signature, *ap.support_layers }];
+            ++class_count[ClassKey{ ap.merge_signature, ap.merge_floor, *ap.support_layers }];
     };
     for (const ArrangePolygon &ap : m_items) collect(ap);
     for (const ArrangePolygon &ap : m_excludes) collect(ap);
@@ -590,12 +591,14 @@ void Nester::item_shapes(const ArrangePolygon &ap, ItemData &d) const
         hard = rotated(std::move(hard), -footprint.rotation);
         ExPolygons soft = rotated(band.soft, -footprint.rotation);
         append(body, rotated(band.hard, -footprint.rotation));
-        const coord_t top = band.z_hi + m_clearance;
+        // Below the raft top nothing merges, so there soft outlines are hard.
+        const bool    merges = d.merge_class >= 0 && band.z_lo >= footprint.profile->merge_floor;
+        const coord_t top    = band.z_hi + m_clearance;
         for (size_t s = 0; s < m_slabs.size(); ++s) {
             if (!(band.z_lo < m_slabs[s].second && m_slabs[s].first < top))
                 continue;
             append(d.slabs[s].hard, hard);
-            append(d.merge_class >= 0 ? d.slabs[s].soft : d.slabs[s].hard, soft);
+            append(merges ? d.slabs[s].soft : d.slabs[s].hard, soft);
         }
         append(all, std::move(hard));
         append(all, std::move(soft));

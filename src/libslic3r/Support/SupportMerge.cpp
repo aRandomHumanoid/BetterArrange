@@ -168,7 +168,12 @@ struct PlacedIsland
     const LayerSupport::Island *island    = nullptr;
     ExPolygon                   area;
     BoundingBox                 box;
+    ExPolygons                  reach; // area grown by half of touch_distance, for finding neighbours
 };
+
+// Islands of different instances closer than this print as one: lines that merely touch end to end
+// would overlap by less than Clipper keeps of an intersection.
+const float touch_distance = scaled<float>(0.1);
 
 size_t find(std::vector<size_t> &parent, size_t i)
 {
@@ -227,12 +232,33 @@ std::optional<SharedSupportRegion> make_region(const std::vector<Candidate> &can
     }
     ExPolygons area = diff_ex(union_ex(areas), rest);
 
-    // An extrusion is replaced only when the refill covers it, so no support goes missing. An extrusion
-    // it does not cover is kept, and the refill keeps off it too, which may uncover others.
+    // An extrusion is replaced only when the refill covers it, so no support goes missing. One just
+    // short of the refill area, as a sheath around rounded island corners can be, widens the area by
+    // what it covers. One well outside is kept, and the refill keeps off it too, which may uncover
+    // others.
     const Candidate     &first     = candidates[islands[members.front()].candidate];
     const float          closing   = footprint::support_gap_closing(*first.object);
     const float          tolerance = scaled<float>(0.1);
+    const float          reach     = scaled<float>(0.5);
     std::vector<bool>    kept(extrusions.size(), false);
+    {
+        const ExPolygons grown = offset_ex(area, tolerance), near = offset_ex(area, reach);
+        Polygons         widen;
+        for (const Extrusion &extrusion : extrusions) {
+            const Point    &shift = candidates[extrusion.candidate].instance->shift;
+            const Polylines lines = placed_polylines(*extrusion.entity, shift);
+            if (!diff_pl(lines, grown).empty() && diff_pl(lines, near).empty()) {
+                Polygons coverage;
+                footprint::append_coverage(*extrusion.entity, coverage);
+                translate(coverage, shift);
+                append(widen, std::move(coverage));
+            }
+        }
+        if (!widen.empty()) {
+            append(widen, to_polygons(area));
+            area = union_ex(widen);
+        }
+    }
     for (bool changed = true; changed && !area.empty();) {
         changed                 = false;
         const ExPolygons grown  = offset_ex(area, tolerance);
@@ -314,14 +340,16 @@ SharedSupportLayer merge_layer(const std::vector<Candidate> &candidates)
         if (it == analyses.end())
             it = analyses.emplace(candidate.layer, analyze(*candidate.object, *candidate.layer)).first;
         for (const LayerSupport::Island &island : it->second.islands) {
-            PlacedIsland placed{ c, &island, island.area, island.box };
+            PlacedIsland placed{ c, &island, island.area, island.box, {} };
             placed.area.translate(candidate.instance->shift);
             placed.box.translate(candidate.instance->shift);
+            placed.reach = offset_ex(placed.area, 0.5f * touch_distance);
+            placed.box.offset(coord_t(touch_distance));
             islands.push_back(std::move(placed));
         }
     }
 
-    // Islands of different instances that overlap, with matching settings, print as one.
+    // Islands of different instances that overlap or touch, with matching settings, print as one.
     std::vector<size_t> parent(islands.size());
     std::iota(parent.begin(), parent.end(), size_t(0));
     {
@@ -330,7 +358,7 @@ SharedSupportLayer merge_layer(const std::vector<Candidate> &candidates)
         for (const PlacedIsland &island : islands)
             boxes.push_back(island.box);
         for_each_overlap(boxes, [&](size_t a, size_t b) {
-            if (may_merge(islands[a].candidate, islands[b].candidate) && !intersection_ex(islands[a].area, islands[b].area).empty())
+            if (may_merge(islands[a].candidate, islands[b].candidate) && !intersection_ex(islands[a].reach, islands[b].reach).empty())
                 parent[find(parent, a)] = find(parent, b);
         });
     }

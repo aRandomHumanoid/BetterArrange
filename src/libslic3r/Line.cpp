@@ -86,11 +86,14 @@ bool Line::overlap(const Line &line, double &overlap_length) const
     if (!this->parallel_to(line)) return false;
     Line line_(this->a, line.a);
     if (line_.length() > scaled(EPSILON) && !this->parallel_to(line_)) return false;
-    coord_t a_min  = std::min(this->a.x(), this->b.x());
-    coord_t a_max  = std::max(this->a.x(), this->b.x());
-    coord_t b_min  = std::min(line.a.x(), line.b.x());
-    coord_t b_max  = std::max(line.a.x(), line.b.x());
-    if (a_min>b_max||a_max<b_min) return false;
+    // FORK: project on the axis this line runs along most. Projected on X alone, (nearly) vertical lines
+    // reported overlaps between segments that only share an X coordinate.
+    const int axis  = std::abs(this->b.x() - this->a.x()) >= std::abs(this->b.y() - this->a.y()) ? 0 : 1;
+    coord_t   a_min = std::min(this->a(axis), this->b(axis));
+    coord_t   a_max = std::max(this->a(axis), this->b(axis));
+    coord_t   b_min = std::min(line.a(axis), line.b(axis));
+    coord_t   b_max = std::max(line.a(axis), line.b(axis));
+    if (a_min>b_max||a_max<b_min||a_min==a_max) return false;
     overlap_length = std::max((coord_t)0, std::min(a_max, b_max) - std::max(a_min, b_min));
     overlap_length /= ((double) a_max - a_min) / this->length();
     return true;

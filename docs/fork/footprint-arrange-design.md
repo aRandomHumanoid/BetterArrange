@@ -721,6 +721,18 @@ These are starting targets to measure against, not measurements.
 
 Generate random parts and settings, arrange, slice, and require that the G-code conflict check reports nothing, apart from parts the nester explicitly listed as unplaced.
 
+As built (M5): `tests/fff_print/test_footprint_property.cpp`. It runs 6 seeds by default; `FOOTPRINT_PROPERTY_SEEDS` and `FOOTPRINT_PROPERTY_FIRST` choose others. Each seed draws:
+
+- **Parts:** 3 to 6, each a box, mushroom, L-block or T with a side arm, in one or two copies.
+- **Settings:** support on or off, normal or organic tree support, a raft of 0 or 2 layers, no brim, outer brim or auto brim, 0 or 2 top interface layers, 0 or 2 mm support expansion, merging on or off, and 0.2 or 0.28 mm layers.
+
+Every part is footprinted and arranged by backend B with bands. The layout must pass the independent check, and the first plate's slice must report no G-code conflict. 300 seeds pass, twice in a row. Getting there fixed four bugs:
+
+- **Rafts.** Backend B let rafts of one merge class overlap. Rafts never merge, so soft outlines below the raft top are now hard, and the raft top is part of the merge class key.
+- **`Line::overlap` (upstream bug).** It projected segments on X only, so (nearly) vertical collinear lines that only share an X coordinate were reported as overlapping. It now projects on the line's own direction. A regression test is in `test_geometry.cpp`, and the fix can be offered upstream.
+- **Touching islands.** Support islands of two copies that only touched end to end overlapped by less than a Clipper intersection keeps, so they printed apart and their lines overlapped by 0.05 mm. Islands closer than 0.1 mm now merge.
+- **Refill cascade.** A sheath a fraction of a millimetre outside the refill area, at a rounded island corner, was kept. That cut its band out of the area and uncovered the lines ending on it, which cascaded. Extrusions within 0.5 mm of the area now widen it by their own coverage and are still replaced.
+
 ### Regression
 
 CI slices the fixture set with every new feature off and compares the G-code against an upstream build from the merge-base commit, after stripping the version header and the config block (G6). The list of stripped lines lives in the test, so any other difference fails it.

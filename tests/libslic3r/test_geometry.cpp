@@ -66,6 +66,26 @@ TEST_CASE("Line::parallel_to", "[Geometry]"){
     REQUIRE_FALSE(l.parallel_to(l4));
 }
 
+TEST_CASE("Line::overlap measures collinear segments along their own direction", "[Geometry]")
+{
+    double length = 0.;
+    SECTION("vertical segments one after the other")
+    {
+        // They share an X coordinate but no stretch of line.
+        CHECK_FALSE(Line({ 100, 0 }, { 100, 1000 }).overlap(Line({ 100, 1070 }, { 100, 2000 }), length));
+    }
+    SECTION("vertical segments overlapping")
+    {
+        REQUIRE(Line({ 100, 0 }, { 100, 1000 }).overlap(Line({ 100, 600 }, { 100, 2000 }), length));
+        CHECK(std::abs(length - 400.) < 1.);
+    }
+    SECTION("horizontal segments overlapping")
+    {
+        REQUIRE(Line({ 0, 50 }, { 1000, 50 }).overlap(Line({ 750, 50 }, { 3000, 50 }), length));
+        CHECK(std::abs(length - 250.) < 1.);
+    }
+}
+
 TEST_CASE("Line::perpendicular_to", "[Geometry]") {
     Line l{ { 100000, 0 }, { 0, 0 } };
     Line l2{ { 0, 200000 }, { 0, 0 } };
