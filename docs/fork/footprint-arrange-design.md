@@ -667,6 +667,13 @@ As built (M5):
 
 **Prepare view:** a toggle that draws each part’s first-layer footprint, with hard, soft and brim outlines in different colors and stale profiles hatched.
 
+
+**Footprint overlay (as built, M5).** "Show footprints on the bed" in the arrange popup (app config `arrange/show_footprints`, off by default) draws each part's footprint in the Prepare view: the support base that may merge in amber, and bodies, interfaces and brims in blue, from the profile's bands.
+
+- **Which footprint.** `FootprintRequests::request()` records, per instance, the cache key it asked for and its `footprint::object_key()` (`GUI::instance_footprints()`). The overlay draws an instance only while that key is still the instance's own and the cache holds the profile, which covers geometry and rotation changes. Changed settings are caught at the next arrange or background slice.
+- **When it rebuilds.** The overlay rebuilds its two models only when an instance, its footprint or its position changes.
+- **Checked** in the app with two supported mushrooms after Arrange: the support base's amber reaches 3 mm past the caps, as `support_expansion` grows it.
+
 ### 6.10 New configuration keys
 
 | Key | Scope | Type | Default | Notes |

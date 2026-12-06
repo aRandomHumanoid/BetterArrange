@@ -59,6 +59,7 @@
 #include "libslic3r/Geometry.hpp"
 #include <wx/gdicmn.h>
 #include "slic3r/GUI/Jobs/Job.hpp"
+#include "slic3r/GUI/Jobs/FootprintRequests.hpp" // FORK
 #include <cstring>
 #include "libslic3r/Color.hpp"
 #include <boost/container_hash/hash.hpp>
@@ -3655,6 +3656,8 @@ void GLCanvas3D::_render_scene(const Camera& camera, const Size& cnv_size)
     }
 
     _render_sequential_clearance();
+    if (m_canvas_type == ECanvasType::CanvasView3D)
+        _render_footprints(); // FORK
 #if ENABLE_RENDER_SELECTION_CENTER
     _render_selection_center();
 #endif // ENABLE_RENDER_SELECTION_CENTER
@@ -7674,6 +7677,15 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
             imgui->tooltip(_L("Let a short part stand under another part's overhang when the overhang needs no support "
                               "there and starts at least 1 mm above the short part."),
                            imgui->scaled(20.f));
+        bool show = wxGetApp().app_config->get("arrange", "show_footprints") == "1";
+        if (imgui->bbl_checkbox(_L("Show footprints on the bed"), show)) {
+            appcfg->set("arrange", "show_footprints", show);
+            set_as_dirty();
+        }
+        if (ImGui::IsItemHovered())
+            imgui->tooltip(_L("Draw what each part prints on the bed, as the last arrange saw it: support base in amber, "
+                              "everything else in blue."),
+                           imgui->scaled(20.f));
         bool background = wxGetApp().app_config->get("arrange", "background_profiles") == "1";
         if (imgui->bbl_checkbox(_L("Slice footprints in the background"), background)) {
             appcfg->set("arrange", "background_profiles", background);
@@ -7772,6 +7784,7 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
         appcfg->erase("arrange", "nesting_effort");        // FORK
         appcfg->erase("arrange", "overhang_clearance");    // FORK
         appcfg->erase("arrange", "background_profiles");   // FORK
+        appcfg->erase("arrange", "show_footprints");       // FORK
     }
     ImGui::PopStyleVar(1);
     imgui->end();
@@ -11213,6 +11226,84 @@ void GLCanvas3D::_render_sequential_clearance()
         || can_sequential_clearance_show_in_gizmo()) {
         m_sequential_print_clearance.render();
     }
+}
+
+// FORK
+void GLCanvas3D::_render_footprints()
+{
+    if (m_model == nullptr || m_gizmos.is_dragging() || wxGetApp().app_config->get("arrange", "show_footprints") != "1")
+        return;
+
+    // The instances whose footprint the cache holds for their current geometry and rotation.
+    std::vector<std::tuple<size_t, uint64_t, Vec2d>> current;
+    const auto &registry = instance_footprints();
+    for (const ModelObject *object : m_model->objects)
+        for (const ModelInstance *instance : object->instances) {
+            const auto it = registry.find(instance->id().id);
+            if (it == registry.end() || it->second.object_key != footprint::object_key(*object, instance->get_transformation()))
+                continue;
+            const Vec3d offset = instance->get_offset();
+            current.emplace_back(instance->id().id, it->second.key, Vec2d(offset.x(), offset.y()));
+        }
+
+    if (current != m_footprint_overlay.built_from) {
+        // Soft is the support base that may merge; hard is the rest: bodies, interfaces and brims.
+        ExPolygons soft, hard;
+        for (const auto &[id, key, offset] : current) {
+            const std::shared_ptr<const footprint::FootprintProfile> profile = footprint_cache().find(key);
+            if (!profile)
+                continue;
+            const Point shift(scaled<coord_t>(offset.x()), scaled<coord_t>(offset.y()));
+            const auto  place = [&shift](const ExPolygons &outline, ExPolygons &out) {
+                for (ExPolygon e : outline) {
+                    e.translate(shift);
+                    out.push_back(std::move(e));
+                }
+            };
+            for (const footprint::FootprintBand &band : profile->bands) {
+                place(band.hard, hard);
+                place(band.brim, hard);
+                place(band.soft, soft);
+            }
+        }
+        const auto model_of = [](const ExPolygons &outline, float z, const ColorRGBA &color) {
+            GLModel::Geometry data;
+            data.format = { GLModel::Geometry::EPrimitiveType::Triangles, GLModel::Geometry::EVertexLayout::P3 };
+            data.color  = color;
+            unsigned int vertices = 0;
+            for (const ExPolygon &e : union_ex(outline))
+                for (const Vec3d &v : triangulate_expolygon_3d(e)) {
+                    data.add_vertex(Vec3f(float(v.x()), float(v.y()), z));
+                    if (++vertices % 3 == 0)
+                        data.add_triangle(vertices - 3, vertices - 2, vertices - 1);
+                }
+            GLModel model;
+            if (vertices > 0)
+                model.init_from(std::move(data));
+            return model;
+        };
+        m_footprint_overlay.soft       = model_of(soft, 0.02f, { 1.0f, 0.65f, 0.2f, 0.35f });
+        m_footprint_overlay.hard       = model_of(hard, 0.03f, { 0.3f, 0.55f, 1.0f, 0.35f });
+        m_footprint_overlay.built_from = std::move(current);
+    }
+
+    GLShaderProgram *shader = wxGetApp().get_shader("flat");
+    if (shader == nullptr)
+        return;
+    shader->start_using();
+    const Camera &camera = wxGetApp().plater()->get_camera();
+    shader->set_uniform("view_model_matrix", camera.get_view_matrix());
+    shader->set_uniform("projection_matrix", camera.get_projection_matrix());
+    glsafe(::glEnable(GL_DEPTH_TEST));
+    glsafe(::glDisable(GL_CULL_FACE));
+    glsafe(::glEnable(GL_BLEND));
+    glsafe(::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+    m_footprint_overlay.soft.render();
+    m_footprint_overlay.hard.render();
+    glsafe(::glDisable(GL_BLEND));
+    glsafe(::glEnable(GL_CULL_FACE));
+    glsafe(::glDisable(GL_DEPTH_TEST));
+    shader->stop_using();
 }
 
 void GLCanvas3D::_check_and_update_toolbar_icon_scale()

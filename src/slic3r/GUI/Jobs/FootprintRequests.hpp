@@ -33,6 +33,15 @@ class PartPlate;
 // Profiles survive between arranges for the whole session.
 footprint::FootprintCache &footprint_cache();
 
+// The footprint each instance last asked for, by instance id: what the Prepare view's footprint overlay
+// draws, while the instance's object_key still matches. Main thread only.
+struct InstanceFootprint
+{
+    uint64_t key        = 0; // in footprint_cache()
+    uint64_t object_key = 0; // footprint::object_key() of the instance when it asked
+};
+std::unordered_map<size_t, InstanceFootprint> &instance_footprints();
+
 // Gathered on the main thread while arrange builds its items, built on the arrange worker, then
 // applied to the items. Instances with the same object, rotation and plate config share a footprint.
 class FootprintRequests

@@ -1035,6 +1035,15 @@ public:
     };
 
     SequentialPrintClearance m_sequential_print_clearance;
+
+    // FORK: the footprint overlay's models, and what they were built from.
+    struct FootprintOverlay
+    {
+        GLModel                                            soft;
+        GLModel                                            hard;
+        std::vector<std::tuple<size_t, uint64_t, Vec2d>>   built_from; // instance, footprint key, offset
+    };
+    FootprintOverlay m_footprint_overlay;
     bool m_sequential_print_clearance_first_displacement{ true };
 
     struct ToolbarHighlighter
@@ -1787,6 +1796,8 @@ private:
     void _render_plane() const;
     void _render_selection();
     void _render_sequential_clearance();
+    // FORK: the parts' footprints on the bed (arrange setting "Show footprints on the bed").
+    void _render_footprints();
 #if ENABLE_RENDER_SELECTION_CENTER
     void _render_selection_center() { m_selection.render_center(m_gizmos.is_dragging()); }
 #endif // ENABLE_RENDER_SELECTION_CENTER

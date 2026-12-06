@@ -30,6 +30,12 @@ constexpr size_t max_concurrent_builds = 2;
 
 } // namespace
 
+std::unordered_map<size_t, InstanceFootprint> &instance_footprints()
+{
+    static std::unordered_map<size_t, InstanceFootprint> footprints;
+    return footprints;
+}
+
 footprint::FootprintCache &footprint_cache()
 {
     static footprint::FootprintCache cache;
@@ -86,6 +92,7 @@ int FootprintRequests::request(const ModelInstance &instance, const Geometry::Tr
 {
     const ModelObject &object = *instance.get_object();
     const uint64_t     key    = footprint::FootprintSource::key(object, trafo, *plate);
+    instance_footprints()[instance.id().id] = { key, footprint::object_key(object, trafo) };
     if (const auto it = m_ids.find(key); it != m_ids.end())
         return it->second;
 
