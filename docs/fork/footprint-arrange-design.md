@@ -4,7 +4,7 @@
 
 |  |  |
 | --- | --- |
-| Status | Draft for review (revision 2.1) |
+| Status | Draft for review (revision 2.2) |
 | Date | 22 October 2026 |
 | Revised | 5 December 2026 (see Appendix C) |
 | Base | [OrcaSlicer/OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) `main`, after v2.5.3 (28 November 2026); pin to a specific commit before M0 |
@@ -17,7 +17,7 @@ Items marked **(V1)**, **(V2)** and so on depend on facts not yet checked agains
 
 ## 1. Summary
 
-Orca’s auto-arrange places each part using the convex hull of its whole shadow on the bed. It ignores supports and rafts, allows for brims at most as a uniform margin (V2), can’t nest concave parts into each other, and can’t put a short part under a tall part’s overhang. The result is wasted bed space in some cases and G-code path conflicts in others.
+Orca’s auto-arrange places each part using the convex hull of its whole shadow on the bed. It allows for supports only as a fixed margin chosen by support type, ignores brims and rafts, can’t nest concave parts into each other, and can’t put a short part under a tall part’s overhang. The result is wasted bed space in some cases and G-code path conflicts in others.
 
 This fork replaces that with arrangement driven by sliced geometry. Each object is sliced once, on its own, its real printed footprint (body, supports, brim, raft) is captured per height band, and a new nesting engine places parts so that nothing collides at any height. A second feature merges overlapping supports from different objects into a single printed region per layer, so supports can share space instead of forcing parts apart.
 
@@ -34,17 +34,22 @@ The fork delivers four features:
 
 ### 2.1 Current behavior
 
-These points reflect the Prusa-lineage code Orca inherits and haven’t yet been checked against current `main` (V2, V4).
+Checked against upstream commit `4d714aa04` (V2, V4).
 
-- Arrange builds each item from a 2D convex hull of the object’s volumes projected onto the bed (`convex_hull_2d`), then places items with libnest2d’s no-fit-polygon placer.
-- libnest2d doesn’t support concave shapes, which is why hulls are used.
-- When rotation is enabled, the inherited arrange code tries rotations in 90° steps.
-- Supports, rafts and organic-support discs aren’t part of the arrange shape. They’re generated later, during slicing. Brims are, as far as we know, allowed for only as a uniform margin around the hull.
-- Orca’s arrange also carries constraints inherited from Bambu Studio that any replacement must keep, including plate grouping by bed temperature and filament compatibility, the extrusion-calibration keep-out, alignment options, wipe tower handling and locked plates.
+- **Code.** Arrange is the old Prusa-lineage code (`Slic3r::arrangement`, `ArrangePolygon`) with many Bambu and Orca additions. PrusaSlicer’s newer arrange rewrite isn’t present.
+- **Item shape.** Each item is the convex hull of the object’s model parts projected onto the bed (`ModelObject::convex_hull_2d`), outer contour only. libnest2d’s no-fit-polygon placer (`deps_src/libnest2d/`) places the items and handles convex shapes only.
+- **Spacing.** A user-set spacing grows every item by half of it. With spacing on “auto” (0), each item instead gets a margin chosen by support type: 1 mm without supports, 6 mm with normal supports, 24 mm with tree or organic supports, and 12 mm for every item if any item uses tree supports. The field holding this margin is called `brim_width`, but no brim setting is read, and a code comment says brims may overlap.
+- **Supports, rafts and brims** aren’t part of the arrange shape. The support-type margin is the only allowance for them.
+- **Rotation** is off by default. When on, arrange starts each item at its minimum-area bounding-box angle and tries 0°, 45°, 90° and 135° from there. “Align to Y axis” can also rotate items.
+- **Plate rules.** Which parts may share a plate is decided by penalties during plate selection, which depend on placement order. Filament temperature classes must be compatible, and with “Allow multiple materials on same plate” off, extruder sets must nest. Bed temperature is only a sort key.
+- **Keep-out zones** are fixed virtual items: bed exclusion areas, per-nozzle exclusion volumes with height ranges, the wrapping-detection area, the extrusion-calibration strip on supported printers, IDEX zones and belt strips. The wipe tower is also a fixed virtual item; arrange never moves it.
+- **Scope.** Arrange covers every unlocked plate, or one plate; it ignores the selection. Fill Bed copies one instance around the other parts on its plate.
+- **Triggers.** Explicit: the Arrange button, A and Shift+A, the plate menu and icon, and the CLI. Automatic: cloning (with the auto-arrange preference on) and adding a sample model. Import and paste don’t arrange; they place parts with a grid search.
+- **Sequential mode** has its own spacing, bed margin and height rules.
 
 ### 2.2 Why it matters
 
-Parts arranged at default spacing regularly end up with overlapping supports or brims, which Orca reports as G-code path conflicts. This has been reported repeatedly in the PrusaSlicer lineage Orca inherits from (see Appendix B), and the main upstream response so far has been the conflict warning rather than a change to arrange.
+Parts arranged close together regularly end up with overlapping supports, which Orca reports as G-code path conflicts. A user-set spacing replaces the support margin entirely, so any spacing smaller than the supports’ reach produces conflicts. Conversely, the fixed tree-support margin wastes space around parts whose supports are small, and it applies to every part on the plate as soon as one part uses tree supports. Overlapping brims don’t conflict, because Orca clips brims against neighbors, but they lose adhesion area. The problem has been reported repeatedly in the PrusaSlicer lineage Orca inherits from (see Appendix B), and the main upstream response so far has been the conflict warning rather than a change to arrange.
 
 Supports can’t simply overlap because each object’s supports are generated and extruded independently. Overlapping support islands within one object are unioned before toolpaths are generated, but the same overlap across two objects is extruded twice.
 
@@ -52,9 +57,11 @@ Supports can’t simply overlap because each object’s supports are generated a
 
 Profiles are extracted from a private, single-object slice (section 6.1), so they don’t depend on the state of the plate. Once built, a profile is cached and reused across arranges, so arrange can try many layouts against cached geometry.
 
-In the Prusa-lineage pipeline, moving an instance in XY doesn’t invalidate that object’s slices or supports. Only print-level steps (skirt/brim, prime tower, G-code export) re-run. On a plate that’s already sliced, applying an arrangement is therefore cheap.
+This is sound because every position-dependent step found in Orca only removes geometry. Tree and organic supports are clipped to the bed shape, all supports avoid bed exclusion volumes, and brims are clipped to the bed, against other objects and against each other (V1, V3). A profile generated with that clipping disabled therefore contains what will print at any position.
 
-> **Assumption A1′:** an object’s support and brim geometry don’t depend on its XY position on the bed or on other objects, apart from brim clipping against neighbors, which only removes brim. Consequently, an XY-only move keeps `posSlice` through `posSupportMaterial` valid for every support type. Verify in `Print::apply` and in each support generator early in M0 (V1).
+> **Assumption A1′ (verified, with exceptions):** an object’s support and brim geometry at any bed position is contained in the geometry generated at a canonical position with bed clipping and exclusion volumes disabled. Exceptions: brim width rounding and the first-layer walls of tree supports use the *first* object’s brim flow, and a “Default” support filament depends on every object’s extruders. Footprint prints take those plate-level inputs explicitly (section 6.1).
+
+Moving an instance in XY keeps its slices, perimeters and infill, but not always its supports. `PrintObject::set_instances` re-runs tree and organic supports when the object’s first instance moves, and every support type when bed exclusion volumes are configured. Belt printers re-slice every object on any move (V1). Applying an arrangement to a plate that’s already sliced is therefore cheap for normal supports, and costs one support pass per moved object for tree and organic supports.
 
 ---
 
@@ -75,7 +82,8 @@ In the Prusa-lineage pipeline, moving an instance in XY doesn’t invalidate tha
 ### Non-goals
 
 - Re-orienting parts in 3D during arrange. Orientation stays a printability decision.
-- Sequential (“by object”) printing. That mode keeps the existing arrange path.
+- Sequential (“by object”) printing and belt printers. Both keep the existing arrange path; belt slicing depends on position, so profiles can’t be reused.
+- Arranging a selection while other parts stay fixed. Arrange ignores the selection today; adding it is future work (section 6.5).
 - Changing how supports are generated, beyond the merge pass.
 - A plugin API. This is deliberately a strict fork.
 - Supports that route around or land on neighboring parts (plate-level support generation). Listed as future work.
@@ -92,8 +100,8 @@ In the Prusa-lineage pipeline, moving an instance in XY doesn’t invalidate tha
 | Footprint profile | A part’s printed outlines, grouped into Z bands. Stored relative to the object. |
 | Band | A height range `[z_lo, z_hi)` whose outline is the union of every layer it covers. |
 | Hard outline | Part body and support interface layers. Collides with everything. |
-| Soft outline | Support base, raft, and any brim around support bases. Collides with hard outlines and body brims, and with other soft outlines unless merging is allowed for that pair over that height range (section 6.7). |
-| Brim outline | The brim around the object’s body, as generated for that object alone. First band only. Collides like a hard outline, except possibly with other brims (section 6.3, V3). Brim around supports counts as soft. |
+| Soft outline | Support base and raft, including support brims, which Orca generates as part of the support itself. Collides with hard outlines and body brims, and with other soft outlines unless merging is allowed for that pair over that height range (section 6.7). |
+| Brim outline | The brim around the object’s body, as generated for that object alone. First band only. Collides with hard and soft outlines, but not with other brims (section 6.3). |
 | Z clearance | Minimum vertical gap between outlines of different parts that overlap in XY (section 6.3). |
 | Merge signature | Hash of the settings that must match for two objects’ support bases to merge (section 6.7). |
 | Merge pass | A per-layer step that combines overlapping soft regions from different instances into one region. |
@@ -122,30 +130,28 @@ flowchart TD
     X -- "backend A failed" --> L
     V -- clean --> G["Apply moves as one undo step"]
     L --> G
-    G --> H["Print::apply keeps slices"]
+    G --> H["Print::apply keeps slices; re-runs moved tree supports, brim, prime tower"]
     H --> I["psSupportMerge (if enabled)"]
-    I --> T["Brim (one per merged region), prime tower"]
-    T --> J["G-code export + ConflictChecker"]
+    I --> J["G-code export + ConflictChecker"]
     J -- conflicts --> K["Notification with Re-arrange action"]
     J -- clean --> M["Done"]
 ```
 
 ### Components
 
-New code uses the `Slic3r::footprint` namespace. The Prusa-lineage `Arrange.hpp` already uses `Slic3r::arrangement`, so reusing that name would mix fork and upstream types. Directory names below are provisional until V4 confirms they’re free.
+New code uses the `Slic3r::footprint` namespace. The Prusa-lineage `Arrange.hpp` already uses `Slic3r::arrangement`, so reusing that name would mix fork and upstream types. The namespace and the directory names below are confirmed free (V4).
 
 | Component | Location | Status | Responsibility |
 | --- | --- | --- | --- |
 | `FootprintProfile`, `FootprintBuilder` | `src/libslic3r/FootprintArrange/Footprint.{hpp,cpp}` | New | Run footprint prints, extract and compress profiles, cache by key. |
 | `BandedCollision` | `src/libslic3r/FootprintArrange/BandedCollision.{hpp,cpp}` | New | Pairwise collision rules for banded outlines, Z clearance, and the shared `can_merge_soft` predicate. |
 | `LayoutValidator` | `src/libslic3r/FootprintArrange/LayoutValidator.{hpp,cpp}` | New | Independent Clipper-based check of a proposed layout. |
-| Backend A | Existing arrange core and libnest2d NFP hook | Modified | Profile-derived shapes inside the existing pipeline. |
+| Backend A | `src/libslic3r/ModelArrange.cpp`, `Arrange.cpp`, `deps_src/libnest2d/` | Modified | Profile-derived shapes inside the existing pipeline; banded NFP hook in `calcnfp`. |
 | `INester`, backend B adapter | `src/libslic3r/FootprintArrange/Nester*.{hpp,cpp}` | New | Interface and C++ side of the concave engine. |
 | Rust nesting crate | `src/rust/footprint_nester/` | New | Composite items on a patched jagua-rs, sparrow-style search, effort budget, C ABI. |
 | Arrange job | `src/slic3r/GUI/Jobs/ArrangeJob.{hpp,cpp}` | Modified | Footprint prints, profile collection, rotation and plate re-checks, apply, undo snapshot. |
 | Support merge | `src/libslic3r/Support/SupportMerge.{hpp,cpp}` | New | Cluster and merge overlapping support bases across instances. |
-| Print pipeline | `src/libslic3r/Print.{hpp,cpp}` | Modified | New print step `psSupportMerge`, run before the brim step; shared-region table. |
-| Brim | `src/libslic3r/Brim.cpp` | Modified | Generate brim around merged support regions instead of their source islands. |
+| Print pipeline | `src/libslic3r/Print.{hpp,cpp}` | Modified | Footprint-print entry point (section 6.1); new print step `psSupportMerge`; shared-region table. |
 | G-code | `src/libslic3r/GCode.cpp` | Modified | Emit shared support regions outside object labels; skip suppressed support-base extrusions per instance. |
 | Conflict checker | `src/libslic3r/GCode/ConflictChecker.{hpp,cpp}` | Modified | Apply the same suppression; treat shared regions as their own owner. |
 | UI | Arrange settings popup, Prepare view | Modified | Toggles, progress stages, footprint overlay. |
@@ -156,14 +162,17 @@ New code uses the `Slic3r::footprint` namespace. The Prusa-lineage `Arrange.hpp`
 
 ### 6.1 Pre-arrange slicing
 
-When footprint mode is on and arrange is triggered explicitly (section 6.9), `ArrangeJob` first makes sure every object involved has a fresh profile. That includes unselected and locked objects that will act as fixed items (section 6.5).
+When footprint mode is on and arrange is triggered explicitly (section 6.9), `ArrangeJob` first makes sure every object involved has a fresh profile. For Fill Bed, that includes the other parts on the plate, which act as fixed items (section 6.5).
 
-- **Footprint prints.** For each object without a fresh profile, the job builds a private `Print` holding a one-object model: the object with a single instance at a canonical position (bed center), with its rotation, scale and mirror unchanged. It runs the object steps up to `posSupportMaterial`, then calls brim generation directly, with skirt disabled. It extracts the profile and destroys the `Print`. It doesn’t use `Print::process()`, which as far as we know runs every object step (perimeters, infill and so on) before any print-level step such as the brim. Which object steps support generation depends on in Orca is V10; if supports need perimeters, footprint prints cost more. This never touches the plate’s `Print` or `BackgroundSlicingProcess`, so it works when objects are off the plate, across its boundary or overlapping each other, and on any plate.
+- **Footprint prints.** For each object without a fresh profile, the job builds a private `Print` holding a one-object model: the object with a single instance at a canonical position, with its rotation, scale and mirror unchanged. A fork entry point on `Print` runs the object steps that supports depend on, then supports, then calls `make_brim` directly. It extracts the profile and destroys the `Print`. This never touches the plate’s `Print` or `BackgroundSlicingProcess`, so it works when objects are off the plate, across its boundary or overlapping each other, and on any plate.
+- **Steps.** Supports read perimeters and the surface types set by prepare-infill. Normal supports also read infill when thick bridges and independent support layer height are both on (V10). So a footprint print runs slicing, perimeters and prepare-infill (plus infill in that case) before supports: most of a normal slice. Orca has no way to stop `Print::process()` early for FFF, and its step methods are private, hence the fork entry point. `make_brim` needs the first-layer extruder (which comes from the perimeters), the print’s extruder list and the support’s first layer; the entry point passes these in. `PrintObject::generate_support_preview` isn’t usable: it skips perimeters, so its supports differ from a real slice.
+- **Clipping turned off.** The footprint print uses an oversized bed, no exclusion areas or collision volumes, and plate origin zero, so no position-dependent clipping happens. On the real plate that clipping only removes geometry (section 2.3), so the profile is conservative.
+- **Plate-level inputs.** Some geometry depends on the plate, not the object: brim width rounding and tree-support first-layer walls use the first object’s brim flow, and a “Default” support filament uses every object’s extruders. The footprint print takes the plate’s brim flow and extruder set as inputs, and both go into the cache key.
 - **Why not the plate’s `Print`.** Orca doesn’t slice objects that sit across a plate boundary and doesn’t assign off-plate objects to any plate, which is exactly the state in which people press Arrange. Background slicing also handles only one plate at a time.
-- **Config.** A footprint print must get exactly the config the object would get on its plate, including per-object overrides and any per-plate settings that affect geometry. Build it with the same code path the plate uses (V5), and include it in the cache key (section 6.2). A mismatch here makes profiles silently wrong; the post-slice conflict check (section 6.8) is the backstop.
-- **Execution.** Runs off the UI thread, with up to two footprint prints at once by default. Each `Print` already runs in parallel internally, but small objects don’t keep every core busy. The limit drops to one when available memory is low, and the default is tuned from M0 measurements. The dialog shows per-object progress and a cancel button. Cancelling leaves the layout unchanged and keeps the profiles already built. The dialog also offers “Arrange without footprints”, which runs legacy arrange.
+- **Config.** A footprint print must get exactly the config the object would get on its plate, including per-object overrides and any per-plate settings that affect geometry. Build it with the same code path the plate uses: the plate-config merge done before background slicing, per-plate filament maps, and the printer flags `Print` carries (V5). Include it in the cache key (section 6.2). Libslic3r’s tests already build and process a `Print` without any plate. A mismatch here makes profiles silently wrong; the post-slice conflict check (section 6.8) is the backstop.
+- **Execution.** Runs off the UI thread, with up to two footprint prints at once by default. Each `Print` already runs in parallel internally, but small objects don’t keep every core busy. The limit drops to one when available memory is low, and the default is tuned from M0 measurements. Auto brim width reads process-wide tables the GUI writes (print speeds and material data), so the brim step of footprint prints runs one at a time against a snapshot of those tables. The dialog shows per-object progress and a cancel button. Cancelling leaves the layout unchanged and keeps the profiles already built. The dialog also offers “Arrange without footprints”, which runs legacy arrange.
 - **Reuse.** Profiles are cached by key across arranges. Instances of one object share a profile, so cost scales with unique objects, not instances. On a plate whose objects all have fresh profiles, arrange starts immediately.
-- **Cost.** The first arrange of an object pays for one slice through supports on its own, and the plate’s real slice later repeats that work. Later arranges are cheap. On a fresh plate with many unique objects that use tree or organic supports, the first arrange can take minutes, not seconds; M0 measures this on the fixtures.
+- **Cost.** The first arrange of an object pays for most of a slice on its own, and the plate’s real slice later repeats that work. Later arranges are cheap. On a fresh plate with many unique objects that use tree or organic supports, the first arrange can take minutes, not seconds; M0 measures this on the fixtures.
 - **Background profiles (optional).** With `arrange_background_profiles` on, footprint prints run at low priority while the app is idle, after objects are added or their settings change, so an explicit arrange usually finds profiles ready. Any edit cancels the affected background work. Off by default until M0 measurements show the idle CPU cost is acceptable.
 - **Multiple plates.** Profiles are built with the config of the plate the object is on. If the nester moves a part to a plate whose geometry-relevant settings differ, that part is re-sliced for the new plate before the layout is checked, and re-placed if needed, exactly like a rotated part (section 6.4).
 - **Fallback.** If a footprint print fails for an object (for example, a non-manifold mesh or an invalid config), that object falls back to its legacy shape and the job shows a warning. Objects larger than the bed are reported as unplaced by the nester.
@@ -208,7 +217,7 @@ All geometry is read in object-local coordinates from the footprint print.
 
 - **Hard:** union of `Layer::lslices` for each object layer, plus the support interface islands at that height.
 - **Soft:** union of the support base islands from the matching support layer, including raft layers. Organic-support discs and first-layer support expansion are already part of this geometry.
-- **Brim:** the brim produced by the footprint print’s brim generation for this object alone. Auto brim width, brim ears and painted ears are therefore real, not estimated. On the plate, Orca generates brims print-wide and clips them against neighbors; clipping only removes brim, so the brim of an object on its own contains the brim that will print (V3). Brim around the body goes into `brim`. Brim around support bases, if Orca generates one (V3), goes into `soft`, because it has to merge along with the support it surrounds (section 6.7). Telling the two apart may mean generating them separately, from body islands and from support islands (V3).
+- **Brim:** the body brim produced by `make_brim` for this object alone. Auto brim width, brim ears and painted ears are therefore real, not estimated. On the plate, Orca clips brims to the bed, against other objects’ bodies and supports, and against each other. All of that only removes brim, so the brim of an object on its own contains the brim that will print, given the plate’s brim flow (V3). Support brims (the tree-support brim and the raft’s first-layer expansion) are part of Orca’s support geometry, not of `make_brim`’s output, so they land in `soft` with the rest of the support.
 - **Skirt:** not part of any profile. It’s handled as a margin on the bed (section 6.5).
 
 #### Band compression
@@ -233,7 +242,7 @@ Defaults: `tau = 0.10`, `H_max = 20 mm`, `max_bands = 32`. Hard and soft outline
 
 #### Spacing
 
-Every outline is grown by half the arrange spacing, so two parts placed edge to edge end up a full spacing apart. The Z clearance is applied in the collision test (section 6.3), not baked into bands.
+Every outline is grown by half the arrange spacing, so two parts placed edge to edge end up a full spacing apart. The Z clearance is applied in the collision test (section 6.3), not baked into bands. A spacing of 0 means “auto” in Orca, which today picks a margin by support type (section 2.1). Items with a profile don’t need that margin, so “auto” gives them 1 mm each, the margin Orca uses for parts without supports.
 
 #### Cache key
 
@@ -241,7 +250,7 @@ A profile is reused only when all of these match:
 
 - Object ID and mesh/volume revision.
 - Object transform without XY translation (rotation, scale, mirror, Z offset).
-- A hash of the resolved config the footprint print used: layer height, variable layer height profile, support, raft and brim settings, per-object overrides, geometry-relevant per-plate settings, and XY shrinkage compensation.
+- A hash of the resolved config the footprint print used: layer height, variable layer height profile, support, raft and brim settings, per-object overrides, geometry-relevant per-plate settings, XY shrinkage compensation, the plate’s brim flow and, for a “Default” support filament, the plate’s extruder set.
 
 Instances of the same object share one profile, each with its own XY offset. Instances with different Z rotations get separate profiles.
 
@@ -256,10 +265,12 @@ Parts A and B, at offsets `tA` and `tB`, collide if a band `a` of A and a band `
 | hard vs hard | Always |
 | hard vs soft | Always |
 | brim vs hard or soft | Always |
-| brim vs brim | Always, unless V3 confirms Orca already resolves overlapping brims, in which case never |
+| brim vs brim | Never. Orca already resolves overlapping brims: the earlier object keeps the overlap, or touching brims are combined (V3). |
 | soft vs soft | Unless `can_merge_soft` allows it over the height range where the two bands overlap (section 6.7). Bands that are within `c` but don’t overlap are never mergeable. |
 
 Bands are compared by height range, not layer index, so parts with different layer heights compare correctly.
+
+Orca also clips each brim against other objects’ bodies and supports, so a brim overlapping them wouldn’t cause a G-code conflict either. Treating those overlaps as collisions is a quality choice: it keeps each brim whole.
 
 #### Z clearance
 
@@ -293,7 +304,7 @@ struct NestItem {
     size_t                   id;
     const FootprintProfile*  profile;
     std::vector<double>      rotations_deg {0.0};  // translation-only by default
-    bool                     fixed = false;        // unselected or locked parts
+    bool                     fixed = false;        // keep-out zones, prime tower, other parts in Fill Bed
     Vec2d                    fixed_position;
     int                      preferred_plate = -1;
 };
@@ -308,8 +319,8 @@ enum class Objective { Center, AlignCorner, AlignY, MinimizePlates };
 class SoftMergeTable;  // precomputed can_merge_soft results per band pair (section 6.7)
 
 struct NestRequest {
-    std::vector<NestItem>   items;       // one plate group (section 6.5)
-    std::vector<NestPlate>  plates;      // plates this group may use
+    std::vector<NestItem>   items;       // items to place, plus fixed items
+    std::vector<NestPlate>  plates;      // available plates
     double                  z_clearance;
     const SoftMergeTable*   soft_merge;
     uint64_t                effort;                   // iteration budget; the only budget that affects the result
@@ -343,8 +354,8 @@ public:
 
 Backend A is a change to the existing arrange pipeline, not a new implementation behind `INester`. That way it keeps all of Orca’s existing constraints, placer, objective functions and alignment options (V2).
 
-- **M1.** Merging isn’t available yet, so hard, soft and brim outlines all collide with everything. Each item is therefore a single convex polygon: the hull of the profile’s shadow, first-layer soft outline and brim. libnest2d itself is unchanged. Orca’s existing brim inflation (V2) is disabled for items with a profile, so the brim isn’t counted twice.
-- **M2.** Banded no-fit polygons. This needs a hook into libnest2d’s NFP calculation, which is a larger change than M1:
+- **M1.** Merging isn’t available yet, so hard and soft outlines collide with everything. Each item is therefore a single convex polygon: the hull of the profile’s shadow, first-layer soft outline and brim. It replaces the hull built in `get_instance_arrange_poly` (`ModelArrange.cpp`), which ArrangeJob, Fill Bed and the CLI all use, in the same frame: Z rotation removed, relative to the instance offset. For items with a profile, the support-type margin and the plate-wide tree-support margin in `update_selected_items_inflation` (`Arrange.cpp`) are replaced by half the arrange spacing (section 6.2). libnest2d itself is unchanged.
+- **M2.** Banded no-fit polygons. The hook goes in libnest2d’s `calcnfp` (`deps_src/libnest2d/include/libnest2d/placers/nfpplacer.hpp`). It already sees both items, already has a per-pair filter (`should_check_collision`), and items already carry their height range. Two other uses of no-fit polygons stay on each item’s full-height hull, which is conservative: the final alignment, which moves the whole pile against fixed items, and the overfit penalty for round beds. The banded no-fit polygon of a pair is:
 
 ```text
 NFP(A, B) = union over band pairs (a, b) within c of each other in height of:
@@ -353,7 +364,7 @@ NFP(A, B) = union over band pairs (a, b) within c of each other in height of:
               NFP(soft_hull(a), soft_hull(b))  only where the merge table says the pair collides
 ```
 
-Each term is a Minkowski sum of two convex polygons, which libnest2d already computes. The placer already unions the no-fit polygons of all placed items, so the change stays inside the NFP calculation. Fixed items (unselected parts, the prime tower) enter as already-placed items. Backend A folds the brim into band 0’s hard hull, so it never uses the brim-vs-brim relaxation; that only makes it more conservative than the validator.
+Each term is a Minkowski sum of two convex polygons, which libnest2d already computes. The placer already unions the no-fit polygons of all placed items, so the change stays inside the NFP calculation. Fixed items (keep-out zones, the prime tower, and the other parts in Fill Bed) enter as already-placed items. Orca’s keep-out volumes with height ranges map naturally onto bands. Backend A folds the brim into band 0’s hard hull, so it never uses the brim-vs-brim relaxation; that only makes it more conservative than the validator.
 
 Limit: each band is still a convex hull, so this backend can’t nest into concavities.
 
@@ -362,10 +373,10 @@ Limit: each band is still a convex hull, so this backend can’t nest into conca
 - **Packaging.** A Rust static library under `src/rust/footprint_nester/`, built through Corrosion (CMake integration for Cargo) and exposed through a small C ABI with a cbindgen-generated header. Polygons cross the boundary as flat arrays of millimeter coordinates.
 - **Composite items.** As far as we know, jagua-rs handles one simple polygon per item (V6). The crate extends its collision engine with composite items: an item is a set of simple polygons that move rigidly together, each tagged with a height range and a class (hard, soft or brim). That one mechanism covers bands, outlines with several islands, and polygons with holes, which are split into simple pieces before crossing the C ABI. Collisions between shapes follow section 6.3, with soft-vs-soft decided by the merge table. This patches jagua-rs, so the crate vendors a patched copy, and the extension is offered upstream. This is the largest technical risk, so M3 starts with a spike that validates composite items, including performance with many shapes per item.
 - **Fixed bed.** sparrow is built for strip packing, where it repeatedly solves “do these items fit in this container?” and shrinks the container. A plate is already a fixed container, so the fork runs that feasibility search directly against the bed. For a compact layout, it then shrinks a virtual region inside the bed (centered, or anchored to a corner per the alignment setting) until the effort budget runs out.
-- **Multiple plates.** Overflowing parts move to the next plate in their plate group, and a new plate is created if needed. Confirm what bin-packing support jagua-rs exposes before designing this in detail (V6).
+- **Multiple plates.** Overflowing parts move to the next plate, and a new plate is created if needed. Orca’s plate rules (section 6.5) are penalties that depend on placement order, so backend B must reproduce them inside its search, not by splitting parts into groups beforehand; how is an open question (section 12.3). Confirm what bin-packing support jagua-rs exposes before designing this in detail (V6).
 - **Determinism.** The search budget is an iteration count (`effort`). The number of worker threads is fixed regardless of core count, and worker results are combined at fixed iteration boundaries, with ties broken by worker index. The seed is derived from the sorted content hashes of the items and the positions of fixed items, never from runtime `ObjectID`s, which change when a project is reopened. So the same build given the same input gives the same layout (G7). A wall-clock cap (default 30 s) returns the best layout found so far; a result cut short by the cap or by cancelling is marked non-deterministic in the log. Determinism matters for pressing Arrange twice, CI assertions and bug reports. Undo restores saved positions and doesn’t depend on it.
 - **Effort.** The UI offers Low, Medium and High, mapped to iteration budgets calibrated so that Medium finishes in about 3 seconds for 50 parts on a reference machine. Slower machines take longer at the same level. The search keeps the best valid layout so far, shows it as progress, and returns it if cancelled.
-- **Rotation.** Translation-only by default. If 90° Z rotations are allowed, the nester uses cached bands rotated geometrically, which is exact for 90° in integer coordinates. The real geometry can still differ, because slicing and grid-aligned support patterns aren’t rotation-invariant. So before the layout is checked, every item placed at a new rotation is re-sliced at that rotation in a footprint print, and its profile is refreshed and cached under that rotation. Collisions involving those items are expected, not bugs: those items are re-placed with everything else fixed, up to three times, after which they’re placed unrotated using their original profiles, or reported unplaced if they don’t fit. The layout is applied only after it passes the independent check.
+- **Rotation.** Translation-only by default. If rotation is enabled (Orca tries a start angle per item, then steps of 45°), the nester uses cached bands rotated geometrically and grown by a small tolerance, because rotating by arbitrary angles in integer coordinates isn’t exact. Backend A does the same with rotated hulls. The real geometry can still differ, because slicing and grid-aligned support patterns aren’t rotation-invariant. So before the layout is checked, every item placed at a new rotation is re-sliced at that rotation in a footprint print, and its profile is refreshed and cached under that rotation. Collisions involving those items are expected, not bugs: those items are re-placed with everything else fixed, up to three times, after which they’re placed unrotated using their original profiles, or reported unplaced if they don’t fit. The layout is applied only after it passes the independent check.
 
 #### Backend decision
 
@@ -379,25 +390,25 @@ Limit: each band is still a convex hull, so this backend can’t nest into conca
 ### 6.5 Bed and fixed items
 
 - **Printable area.** Every band must lie inside the bed shape.
-- **Skirt.** When a skirt is enabled, the bed is shrunk by skirt distance plus skirt width.
-- **Keep-out zones.** Bed exclusion areas and printer-specific calibration zones apply to the first band (V2).
-- **Prime tower.** A fixed or movable item with one full-height hard band, including its brim. Before slicing, Orca only estimates the tower’s size, and the real tower may turn out larger (V12). Until V12 is resolved, the tower’s outline gets a margin.
-- **Plate groups.** Parts that may not share a plate (for bed temperature or filament reasons, V2) are partitioned in C++ before nesting. Each group is nested against the plates it may use. The nester itself knows nothing about filaments or bed temperatures.
-- **Arranging a selection.** Unselected and locked parts become fixed items with their own profiles, so selected parts can still tuck under them. Fixed parts without a fresh profile need a footprint print too; using their legacy hull instead would let selected parts land in their supports.
+- **Skirt.** As today, the bed is shrunk by the skirt distance plus the skirt’s loops times the first-layer line width.
+- **Keep-out zones.** Orca already models these as fixed virtual items (`PartPlate.cpp`): bed exclusion areas, per-nozzle exclusion volumes with height ranges, the wrapping-detection area, the extrusion-calibration strip on supported printers, IDEX zones and belt strips. Volumes with a height range collide only with bands whose heights overlap it; the others apply at every height.
+- **Prime tower.** A fixed item, never moved by arrange, with one full-height hard band. Its outline comes from Orca’s existing estimate, which includes the tower’s brim and cone. Whether the real tower can exceed that estimate is still open (V12); until it’s resolved, the outline gets a margin.
+- **Plate rules.** Orca decides which parts may share a plate with penalties during plate selection, which depend on placement order. Filament temperature classes must be compatible, and with “Allow multiple materials on same plate” off, extruder sets must nest. Bed temperature is only a sort key. Backend A keeps these rules unchanged; backend B must reproduce them (section 6.4).
+- **Scope of an arrange.** As today: “Arrange all” covers every unlocked plate, and arranging one plate leaves parts on other plates out. Arrange ignores the selection, so the only real parts that act as fixed items are the other parts on the plate in Fill Bed. They need profiles too; using their legacy hulls would let copies land in their supports. Arranging a selection while unselected parts stay fixed would be new behavior, deferred to future work.
 
 ### 6.6 Applying results
 
-- Translations and rotations are applied to `ModelInstance` offsets on the UI thread in `ArrangeJob::finalize`, as a single undo snapshot named “Arrange”.
-- For objects that only moved, `Print::apply` sees translation-only changes, so slices and supports are kept, and only skirt/brim, prime tower, support merge and G-code re-run (A1′).
+- Translations and rotations are applied to `ModelInstance` offsets on the UI thread in `ArrangeJob::finalize`. The undo snapshot named “Arrange” is taken by `Plater::arrange()` before the job starts, as today.
+- For objects that only moved, `Print::apply` keeps slices, perimeters and infill. Supports re-run for tree and organic supports whose first instance moved, and for every support type when bed exclusion volumes are configured (section 2.3). Skirt/brim, prime tower, support merge and G-code always re-run.
 - Rotated objects re-slice in the plate’s `Print` as usual. Their footprint profiles were already refreshed and checked before applying (section 6.4).
 
 ### 6.7 Cross-object support merging
 
 #### Where it runs
 
-A new print-level step, `psSupportMerge`, runs after every object has finished `posSupportMaterial`, and before the brim step and G-code export. It reads each instance’s support base islands in world coordinates and produces shared support regions owned by the `Print`, not by any one `PrintObject`. Instances of the same object take part too, since their supports conflict the same way.
+A new print-level step, `psSupportMerge`, runs after every object has finished `posSupportMaterial` and before G-code export. It reads each instance’s support base islands in world coordinates and produces shared support regions owned by the `Print`, not by any one `PrintObject`. Instances of the same object take part too, since their supports conflict the same way.
 
-Running before the brim step lets brim generation see merged regions. If Orca puts a brim around support bases (V3), a merged region gets one brim, using the widest support-brim setting in its cluster. Otherwise each source island would get its own brim, printed into the other object’s support. This makes the brim step depend on `psSupportMerge`. With merging off, the step does nothing and brim output is unchanged (G6).
+The brim step needs no change. Support brims are part of the support geometry, so they merge along with the base they belong to, and body brims are already clipped against every object’s supports (V3).
 
 #### Merge predicate
 
@@ -486,7 +497,7 @@ v1 prints shared regions with the normal support role, so the preview and its le
 
 **Arrange settings popup:**
 
-- “Use sliced footprints (supports, brim, raft)”. On by default. Applies to explicit arranges: the Arrange button and its shortcuts. Automatic arranges (on import, paste and plate operations) use the legacy path unless every affected profile is already cached, so imports stay fast.
+- “Use sliced footprints (supports, brim, raft)”. On by default. Applies to explicit arranges: the Arrange button, A and Shift+A, the plate menu and icon, and the CLI flag. Automatic arranges (cloning with the auto-arrange preference on, and adding a sample model) use the legacy path unless every affected profile is already cached. Import and paste don’t arrange; they place parts with a grid search, which is unchanged.
 - “Allow parts under overhangs”. On by default.
 - “Vertical clearance under overhangs”, in millimeters, under advanced settings.
 - “Nesting engine”: Fast (hulls) or Thorough (concave).
@@ -516,7 +527,7 @@ v1 prints shared regions with the normal support role, so the preview and its le
 | `arrange_background_profiles` | App | bool | `false` | Build profiles while idle (section 6.1). |
 | `support_merge_across_objects` | Print (process) | bool | `false` | Changes G-code. Saved in 3MF. Also read by arrange, through `can_merge_soft`. |
 
-Arrange settings live in app config because they only change positions. Merging is a print setting because it changes G-code and has to travel with the project. Arrange reads it too, because it decides which supports may overlap.
+Arrange settings live in app config, in the existing `arrange` section next to `min_object_distance_*` and `enable_rotation_*`, because they only change positions. Merging is a print setting because it changes G-code and has to travel with the project. Arrange reads it too, because it decides which supports may overlap.
 
 ---
 
@@ -526,7 +537,7 @@ These are starting targets to measure against, not measurements.
 
 | Stage | Target |
 | --- | --- |
-| Footprint print (slicing through supports, plus brim) | No slower than the same steps in a normal slice; reported per object |
+| Footprint print (slicing, perimeters, prepare-infill, supports, brim) | No slower than the same steps in a normal slice; reported per object |
 | First arrange on a fresh plate | Measured in M0 on the fixtures; sets the concurrency default |
 | Footprint extraction, after slicing | Under 50 ms per object |
 | Band compression | Under 10 ms per object |
@@ -558,10 +569,11 @@ These are starting targets to measure against, not measurements.
 - Merge clustering: each merged region contains all of its inputs, and every suppressed island is covered by exactly one shared region.
 - Suppression: every skipped extrusion lies inside a shared region, no interface extrusion is skipped, and each support generator keeps every base extrusion within one island (V7).
 - Eligibility and settings resolution follow section 6.7. Two objects with a “Default” support filament but different object filaments don’t merge.
-- With support brims, a merged region gets exactly one brim, and no brim is printed inside it.
+- Support brims (tree-support brim, raft first-layer expansion) merge along with their support base, and no body brim is printed inside a merged region.
 - Determinism: the same input arranged twice at a fixed effort gives the same layout, and the seed is unchanged after the project is saved and reopened.
 - `LayoutValidator` catches deliberately injected faults, such as an offset or orientation error at the C ABI.
 - Labels: in each label mode, parse the G-code and check that no shared-region line falls inside an object label block.
+- A1′: a part’s printed geometry at a bed edge, next to exclusion volumes, and as the plate’s second object (with a different first-object brim flow) is contained in its profile.
 
 ### Fixture scenes (3MF)
 
@@ -571,7 +583,7 @@ These are starting targets to measure against, not measurements.
 | 2 | Mushroom-shaped parts with short parts nearby | Tucking under overhangs (G2); Z clearance |
 | 3 | L- and U-shaped parts | Concave nesting (G3) |
 | 4 | Objects with different layer heights and variable layer height | Height-range comparison; merge predicate |
-| 5 | More parts than fit on one plate | Overflow to new plates; plate groups |
+| 5 | More parts than fit on one plate | Overflow to new plates; plate rules |
 | 6 | Multi-material with a prime tower | Fixed items |
 | 7 | Brim ears, painted ears and mixed brim types | Footprint-print brim against the printed brim (V3) |
 | 8 | Rafts | Soft outlines in the first band |
@@ -600,11 +612,11 @@ Print the fixture scenes on at least one bed-slinger and one CoreXY printer. Con
 
 | Milestone | Scope | Exit criteria |
 | --- | --- | --- |
-| M0: Plumbing | Resolve V1, V2, V3, V4, V5, V9, V10 and V12. Footprint prints (step-limited, concurrent), profile builder and cache, footprint overlay. | Profiles shown correctly for all fixtures, including fixture 9; first-arrange time measured on the fixtures; no change in arrange behavior; section 12.1 updated. |
-| M1: First-layer footprints | Backend A inside the existing pipeline, one convex polygon per item (hull of shadow, first-layer soft outline and brim); existing brim inflation disabled for profiled items; `LayoutValidator` for single-band profiles. | No first-layer conflicts on fixtures 1, 7, 8 and 9; every existing arrange constraint from V2 still holds; every layout passes the independent check (G5). |
+| M0: Plumbing | Resolve V5, V9 and V12 (V1–V4 and V10 are done). Footprint-print entry point on `Print`, concurrent footprint prints, profile builder and cache, footprint overlay. | Profiles shown correctly for all fixtures, including fixture 9; first-arrange time measured on the fixtures; no change in arrange behavior; section 12.1 updated. |
+| M1: First-layer footprints | Backend A inside the existing pipeline, one convex polygon per item (hull of shadow, first-layer soft outline and brim); support-type margins replaced by the arrange spacing for profiled items; `LayoutValidator` for single-band profiles. | No first-layer conflicts on fixtures 1, 7, 8 and 9; every existing arrange constraint from V2 still holds; every layout passes the independent check (G5). |
 | M2: Z bands | Banded no-fit polygons with Z clearance in backend A; `LayoutValidator` extended to bands. | Fixture 2 tucks short parts under overhangs at the configured clearance; density gain over M1 measured for several `tau` values. |
 | M3: Concave engine | Spike on composite items first (V6). Rust crate, effort budget, determinism, C ABI, build integration. | Denser than backend A on fixtures 2 and 3 at Medium effort; deterministic across runs and across save and reopen; passes the independent check. |
-| M4: Support merging | Resolve V7, V8 and V11. `psSupportMerge` before the brim step, shared predicate, per-instance suppression, standalone fill, brim around merged regions, labels, conflict checker. | Fixtures 1 and 10 print with touching support bases and no conflicts; label tests pass in every mode. |
+| M4: Support merging | Resolve V7, V8 and V11. `psSupportMerge`, shared predicate, per-instance suppression, standalone fill, labels, conflict checker. | Fixtures 1 and 10 print with touching support bases and no conflicts; label tests pass in every mode. |
 | M5: Repair and polish | Local re-arrange action, notifications, Fill Bed with footprints, background profiles, docs. | Property test passes on a large random set. |
 
 M1 is useful on its own and is the best candidate to offer upstream. It leaves libnest2d unchanged, which keeps the patch small.
@@ -626,33 +638,34 @@ M1 is useful on its own and is the best candidate to offer upstream. It leaves l
 
 ### 12.1 Items to verify
 
-| ID | Item | When | If false |
-| --- | --- | --- | --- |
-| V1 | A1′: support and brim geometry don’t depend on XY position or on other objects (except brim clipping), and XY moves keep `posSlice` through `posSupportMaterial` valid, for every support type. | M0 | Profiles built at a canonical position are wrong for that support type: exclude it from footprint mode (legacy shape), and moves on sliced plates are no longer cheap for it. |
-| V2 | What current Orca arrange does: brim inflation, plate grouping by bed temperature and filament, calibration keep-out, alignment modes, wipe tower, locked plates, rotation steps, sequential mode. | Before M0 | Update section 2.1 and the M1 scope. |
-| V3 | A brim generated for one object alone contains the brim printed on the plate; whether Orca already resolves brim-on-brim overlap; whether Orca generates brim around support bases, and whether that brim can be generated separately from the body brim. | M0 | If not a superset, grow the brim by a margin or fall back to estimating it. If overlap isn’t resolved, brim vs brim keeps colliding (the default). If support brim can’t be separated, the whole brim counts as body brim, which blocks first-layer merging wherever support brims are on. |
-| V4 | Whether Orca has PrusaSlicer’s newer arrange (`src/libslic3r/Arrange/`, `arr2`), and which directory and namespace names are free. | Before M0 | Rename directories; revise backend A’s integration points. |
-| V5 | Which per-plate settings affect geometry (including bed type, if auto brim width depends on it), and how the plate assembles an object’s config, so footprint prints can reuse it. Also whether a `Print` can run outside a `PartPlate` (the CLI suggests it can). | M0 | Footprint prints need their own config assembly, with a higher risk of mismatch. |
-| V6 | jagua-rs: item model (single simple polygon?), whether its polygon simplification is conservative, bin-packing support, threading model. | M3 spike | Fall back to option C. |
-| V7 | For each support generator (normal, tree, organic): every base extrusion lies within one island, roles distinguish base from interface, and a standalone base fill is feasible. | M4 start | Clip extrusions by polygon instead of the point test; limit merging to generators that qualify. |
-| V8 | In every label mode (M486, `EXCLUDE_OBJECT`, M624/M625, comments), code outside labels always prints. | M4 | Find another way to keep shared regions printing, or disable merging for that label mode. |
-| V9 | How upstream Orca treats an unknown print key when opening a fork 3MF: ignored, warning, or error. | M0 | Document the behavior; consider stripping the key when it’s at its default. |
-| V10 | Which object steps support generation depends on in Orca, and whether slicing, supports and brim can run without the remaining object steps. | M0 | If supports need perimeters, footprint prints run those too and cost more; revisit the concurrency default and background profiles. |
-| V11 | Whether the layer loop and tool ordering can emit extrusions that belong to no object, and where. | M4 start | Revise the proposed position in the layer (section 6.7). |
-| V12 | How Orca sizes the prime tower before slicing, and whether the real tower can exceed that size. | M0 | Keep a margin on the tower’s outline, sized from measurements. |
+| ID | Item | When | If false | Status |
+| --- | --- | --- | --- | --- |
+| V1 | A1′: support and brim geometry don’t depend on XY position or on other objects (except brim clipping), and XY moves keep `posSlice` through `posSupportMaterial` valid, for every support type. | M0 | Profiles built at a canonical position are wrong for that support type: exclude it from footprint mode (legacy shape), and moves on sliced plates are no longer cheap for it. | **Done; partly holds.** Clipping only removes geometry, so profiles built with clipping off are conservative. Exceptions: first object’s brim flow, extruder set (section 2.3). XY moves re-run tree and organic supports, and every support type when exclusion volumes exist. |
+| V2 | What current Orca arrange does: brim inflation, plate grouping by bed temperature and filament, calibration keep-out, alignment modes, wipe tower, locked plates, rotation steps, sequential mode. | Before M0 | Update section 2.1 and the M1 scope. | **Done.** Section 2.1 rewritten. |
+| V3 | A brim generated for one object alone contains the brim printed on the plate; whether Orca already resolves brim-on-brim overlap; whether Orca generates brim around support bases, and whether that brim can be generated separately from the body brim. | M0 | If not a superset, grow the brim by a margin or fall back to estimating it. If overlap isn’t resolved, brim vs brim keeps colliding (the default). If support brim can’t be separated, the whole brim counts as body brim, which blocks first-layer merging wherever support brims are on. | **Done; holds.** Brim clipping only removes brim, brim overlaps are resolved, and support brims are part of the support. Exception: brim width rounding uses the first object’s brim flow. Auto width doesn’t depend on bed type. |
+| V4 | Whether Orca has PrusaSlicer’s newer arrange (`src/libslic3r/Arrange/`, `arr2`), and which directory and namespace names are free. | Before M0 | Rename directories; revise backend A’s integration points. | **Done.** Old arrange only; names free. |
+| V5 | Which per-plate settings affect geometry, and how the plate assembles an object’s config, so footprint prints can reuse it. Also whether a `Print` can run outside a `PartPlate`. | M0 | Footprint prints need their own config assembly, with a higher risk of mismatch. | **Partly done.** Tests build a `Print` without a plate; the CLI goes through the plate list. `Print` carries plate index, origin, merged plate config, per-plate filament maps and printer flags. Which plate settings affect geometry is open. |
+| V6 | jagua-rs: item model (single simple polygon?), whether its polygon simplification is conservative, bin-packing support, threading model. | M3 spike | Fall back to option C. | Open. |
+| V7 | For each support generator (normal, tree, organic): every base extrusion lies within one island, roles distinguish base from interface, and a standalone base fill is feasible. | M4 start | Clip extrusions by polygon instead of the point test; limit merging to generators that qualify. | Open. |
+| V8 | In every label mode (M486, `EXCLUDE_OBJECT`, M624/M625, comments), code outside labels always prints. | M4 | Find another way to keep shared regions printing, or disable merging for that label mode. | Open. |
+| V9 | How upstream Orca treats an unknown print key when opening a fork 3MF: ignored, warning, or error. | M0 | Document the behavior; consider stripping the key when it’s at its default. | Open. |
+| V10 | Which object steps support generation depends on in Orca, and whether slicing, supports and brim can run without the remaining object steps. | M0 | If supports need perimeters, footprint prints run those too and cost more; revisit the concurrency default and background profiles. | **Done; doesn’t hold.** Supports need perimeters and prepare-infill, sometimes infill, and there’s no early-stop API (section 6.1). |
+| V11 | Whether the layer loop and tool ordering can emit extrusions that belong to no object, and where. | M4 start | Revise the proposed position in the layer (section 6.7). | Open. |
+| V12 | How Orca sizes the prime tower before slicing, and whether the real tower can exceed that size. | M0 | Keep a margin on the tower’s outline, sized from measurements. | **Partly done.** Orca estimates the tower with its brim and cone (`PartPlate.cpp`); whether the real tower can be larger is open. |
 
 ### 12.2 Risks
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| A1′ is false for some support type (for example, a generator that avoids bed exclusion zones) | Profiles wrong for that type | Verify in M0 (V1); exclude that type from footprint mode; the post-slice conflict check catches the rest. |
+| A position-dependent step that adds geometry is missed, or appears upstream later | Profiles wrong at some positions | V1 found none; A1′ test at bed edges and exclusion volumes (section 9); post-slice conflict check. |
 | A footprint print’s config differs from the plate’s | Profiles silently wrong; conflicts after slicing | Build config through the plate’s code path (V5); include it in the cache key; conflict check and re-arrange action. |
 | Composite items on jagua-rs are harder than expected | M3 slips | Keep backend A as default; fall back to option C (raster). |
 | Support fill code can’t easily fill an arbitrary merged region | M4 slips | Refactor into a standalone fill function; limit v1 to base and raft layers. |
 | A support extrusion spans more than one island | Suppression skips too much or too little | Debug assertion; clipping fallback (V7). |
 | Footprint-print brim differs from the real brim | Rare conflicts | V3; the conflict check and re-arrange action catch the rest. |
-| Support brim can’t be separated from body brim (V3) | No first-layer merging where support brims are on | Generate body and support brims separately; otherwise document the limit. |
-| Footprint prints need more object steps than planned (V10) | Slower first arrange | Measure in M0; concurrency and background profiles. |
+| Footprint prints cost most of a slice (V10, confirmed) | Slower first arrange | Measure in M0; concurrency; background profiles. |
+| Auto brim width reads process-wide tables written by the GUI | Data races between concurrent footprint prints | Run the brim step one at a time against a snapshot (section 6.1). |
+| Backend B can’t reproduce Orca’s order-dependent plate rules | Different plate assignments from backend A | Keep backend A for multi-plate arranges until solved (section 12.3). |
 | First arrange on a fresh plate is slow (minutes on large plates with tree or organic supports) | Poor first impression | Explicit arranges only; concurrent footprint prints; optional background profiles; profile cache; per-object progress; cancel; “Arrange without footprints”. |
 | Z clearance default is wrong | Parts fuse, or tucking rarely happens | Configurable; validated by fixture 2’s physical print. |
 | Rust in the build burdens contributors and packagers | Slower adoption | Build flag to leave it out; backend A works without it. |
@@ -669,6 +682,9 @@ M1 is useful on its own and is the best candidate to offer upstream. It leaves l
 - Which objectives to expose: centered, corner-aligned, fewest plates, or shortest travel?
 - Do any per-plate settings actually change geometry, and how often does arrange move parts between plates with different settings (V5)?
 - Merged regions use one fill whatever generator produced them. Should the base-pattern requirement be dropped from the merge signature?
+- How should backend B reproduce Orca’s plate rules, which are order-dependent penalties rather than groups? One option: backend B nests one plate at a time, and C++ picks the parts offered to each plate with the existing rules.
+- Should arranging a selection, with unselected parts fixed, be added? It would let parts tuck under parts that stay put, but it’s new behavior for Orca users.
+- Possibly worth reporting upstream (to confirm): supports read perimeters and the surface types set by prepare-infill, but changes to those steps don’t appear to invalidate supports (`PrintObject.cpp`).
 
 ---
 
@@ -690,13 +706,13 @@ M1 is useful on its own and is the best candidate to offer upstream. It leaves l
 
 ## Appendix A: Code locations
 
-These paths reflect the Prusa-lineage layout Orca inherits. Verify each against current `main` before starting (V4).
+Checked against upstream commit `4d714aa04` (V4).
 
 | Area | Location |
 | --- | --- |
-| Arrange core | `src/libslic3r/Arrange.{hpp,cpp}` |
+| Arrange core | `src/libslic3r/Arrange.{hpp,cpp}`, `ModelArrange.{hpp,cpp}` (per-item polygon: `get_instance_arrange_poly`), `IMEXArrange.{hpp,cpp}` |
 | Arrange jobs (GUI) | `src/slic3r/GUI/Jobs/ArrangeJob.{hpp,cpp}`, `FillBedJob.{hpp,cpp}` |
-| Nesting library | bundled libnest2d |
+| Nesting library | `deps_src/libnest2d/` (Orca-modified; NFP placer in `include/libnest2d/placers/nfpplacer.hpp`) |
 | Print pipeline | `src/libslic3r/Print.{hpp,cpp}`, `PrintObject.cpp`, `PrintApply.cpp` |
 | Layers | `src/libslic3r/Layer.{hpp,cpp}` |
 | Supports | `src/libslic3r/Support/` (tree support, support parameters, and so on) |
@@ -705,6 +721,10 @@ These paths reflect the Prusa-lineage layout Orca inherits. Verify each against 
 | Conflict checking | `src/libslic3r/GCode/ConflictChecker.{hpp,cpp}` |
 | Plates | `src/slic3r/GUI/PartPlate.{hpp,cpp}` |
 | Background slicing | `src/slic3r/GUI/BackgroundSlicingProcess.{hpp,cpp}` |
+| Item hulls | `ModelObject::convex_hull_2d`, `ModelInstance::get_arrange_polygon` in `src/libslic3r/Model.cpp` |
+| Keep-out zones, tower estimate | `src/slic3r/GUI/PartPlate.cpp` (arrange preprocessing; wipe tower estimate) |
+| Arrange settings UI | `src/slic3r/GUI/GLCanvas3D.cpp` (arrange settings popup; AppConfig section `arrange`) |
+| Building a `Print` without a plate | `tests/fff_print/test_helpers.cpp` |
 
 ## Appendix B: References
 
@@ -722,3 +742,4 @@ These paths reflect the Prusa-lineage layout Orca inherits. Verify each against 
 | 1 | 22 October 2026 | Initial draft. |
 | 2 | 5 December 2026 | Footprint prints replace slicing in the plate’s `Print` (6.1). Brim taken from Orca’s brim step instead of estimated (6.2). Z clearance for layer-aware collisions (6.3). Exact per-layer check replaced by an independent band check, with rotated and re-plated items re-sliced before applying (6.3, 6.4). One merge predicate shared by arrange and the merge pass, comparing actual support layer heights (6.7). Iteration-based effort budget and content-based seed (6.4, G7). Composite items in the Rust crate (6.4). Per-instance suppression at G-code export, standalone fill, conflict checker changes (6.7). Bambu M624/M625 labels (6.7). Normalized G6 comparison (9). Backend A moved into the existing pipeline; M1 needs no libnest2d change (6.4). Namespace `Slic3r::footprint`. Verification items (12.1). |
 | 2.1 | 5 December 2026 | Brim around supports counts as soft, and `psSupportMerge` runs before the brim step so a merged region gets one brim (4, 6.2, 6.7). Footprint prints are step-limited, run two at a time, and can optionally run in the background (6.1, V10). Merge signature uses the resolved support extruder (6.7). Proposed position of shared regions in the layer (6.7, V11). Prime tower margin (6.5, V12). `LayoutValidator` moved to M1 (10). Bed type added to V5. Flowchart: legacy arrange applies its result; brim runs after the merge (5). Base updated to `OrcaSlicer/OrcaSlicer` after v2.5.3. |
+| 2.2 | 5 December 2026 | Results of V1–V4 and V10 against `4d714aa04`. Section 2.1 rewritten: support-type margins, no brim modeling, 45° rotations, order-dependent plate rules, more keep-out zones, selection ignored. A1′ restated as containment with clipping off; XY moves re-run tree and organic supports (2.3, 6.6). Footprint prints run perimeters and prepare-infill through a fork entry point, with clipping off and plate-level inputs passed in (6.1). Support brims are part of the support, so the merge step no longer moves before the brim step, and brim vs brim never collides (6.3, 6.7). Backend A integration points named (6.4). Plate rules, scope of an arrange and keep-out zones corrected (6.5). Belt printers and arranging a selection added to non-goals. Status column in 12.1. |
