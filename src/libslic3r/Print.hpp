@@ -1153,6 +1153,8 @@ public:
     // Orca: Old callers still expect object-keyed brim paths.
     std::map<ObjectID, ExtrusionEntityCollection>&
         get_brimMap() { return m_brimMap; }
+    // FORK: read by footprint extraction (FootprintArrange/Footprint.cpp).
+    const std::map<ObjectInstanceID, ExtrusionEntityCollection>& brim_map_by_instance() const { return m_brimMapByInstance; }
 
     // How many of PrintObject::copies() over all print objects are there?
     // If zero, then the print is empty and the print shall not be executed.

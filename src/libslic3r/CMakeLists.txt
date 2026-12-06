@@ -214,6 +214,14 @@ set(lisbslic3r_sources
     Flow.hpp
     FlushVolCalc.cpp
     FlushVolCalc.hpp
+    FootprintArrange/Footprint.cpp
+    FootprintArrange/Footprint.hpp
+    FootprintArrange/FootprintArrange.cpp
+    FootprintArrange/FootprintArrange.hpp
+    FootprintArrange/FootprintCache.cpp
+    FootprintArrange/FootprintCache.hpp
+    FootprintArrange/FootprintPrint.cpp
+    FootprintArrange/FootprintPrint.hpp
     Format/3mf.cpp
     Format/3mf.hpp
     Format/AMF.cpp

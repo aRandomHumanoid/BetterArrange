@@ -93,6 +93,9 @@ struct ArrangePolygon {
     // Zero-based nozzle owning an exclusion obstacle; -1 means shared.
     int       bed_exclusion_extruder_id{ -1 };
     double    brim_width{ 0 };     // brim width
+    // FORK: footprint arrange (FootprintArrange/FootprintArrange.hpp).
+    int       footprint_id{ -1 };      // the caller's footprint request for this item, -1 for none
+    bool      has_footprint{ false };  // poly is the printed footprint: no support or brim margin needed
     std::string name;
 
     // If empty, any rotation is allowed (currently unsupported)
@@ -230,6 +233,10 @@ double compacted_tower_arrange_clearance(const ArrangePolygons& placed, const Ar
 void update_selected_items_axis_align(ArrangePolygons& selected, const DynamicPrintConfig* print_cfg, const ArrangeParams& params);
 
 bool has_bed_exclusion_regions(const ArrangePolygons& polygons);
+
+// FORK: whether arrange keeps these two items apart: always, except a bed exclusion volume that
+// doesn't apply to the other item's height range or nozzles.
+bool items_may_collide(const ArrangePolygon &candidate, const ArrangePolygon &packed);
 bool bed_exclusion_applies(const ArrangePolygon& item, const ArrangePolygon& fixed_item);
 
 Points get_shrink_bedpts(const DynamicPrintConfig* print_cfg, const ArrangeParams& params);

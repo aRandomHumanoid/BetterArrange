@@ -1,4 +1,5 @@
 #include "Arrange.hpp"
+#include "FootprintArrange/FootprintArrange.hpp" // FORK
 #include "ClipperUtils.hpp"
 #include "ExPolygon.hpp"
 #include "Point.hpp"
@@ -135,6 +136,16 @@ static bool bed_exclusion_applies_impl(const T &item, const T &fixed_item)
                      fixed_item.bed_exclusion_extruder_id) != item.bed_exclusion_extruder_ids.end();
 }
 
+// FORK: the same rule as the placer's should_check_collision below.
+bool items_may_collide(const ArrangePolygon &candidate, const ArrangePolygon &packed)
+{
+    if (packed.is_bed_exclusion)
+        return bed_exclusion_applies_impl(candidate, packed);
+    if (candidate.is_bed_exclusion)
+        return bed_exclusion_applies_impl(packed, candidate);
+    return true;
+}
+
 bool has_bed_exclusion_regions(const ArrangePolygons &polygons)
 {
     return std::any_of(polygons.begin(), polygons.end(), [](const ArrangePolygon &polygon) {
@@ -224,13 +235,15 @@ void update_selected_items_inflation(ArrangePolygons& selected, const DynamicPri
     double brim_max = 0;
     bool plate_has_tree_support = false;
     std::for_each(selected.begin(), selected.end(), [&](ArrangePolygon& ap) {
+        if (ap.has_footprint) return; // FORK: its polygon already holds its support
         brim_max = std::max(brim_max, ap.brim_width);
         if (ap.has_tree_support) plate_has_tree_support = true; });
     std::for_each(selected.begin(), selected.end(), [&](ArrangePolygon& ap) {
         // 1. if user input a distance, use it
         // 2. if there is an object with tree support, all objects use the max tree branch radius (brim_max=branch diameter)
         // 3. otherwise, use each object's own brim width
-        ap.inflation = params.min_obj_distance != 0 ? params.min_obj_distance / 2 :
+        ap.inflation = ap.has_footprint ? footprint::footprint_inflation(params.min_obj_distance) : // FORK
+            params.min_obj_distance != 0 ? params.min_obj_distance / 2 :
             plate_has_tree_support ? scaled(brim_max / 2) : scaled(ap.brim_width);
         });
 
@@ -330,7 +343,8 @@ void update_unselected_items_inflation(ArrangePolygons& unselected, const Dynami
     // 以前我们认为还需要膨胀clearance_radius/2，这其实是不需要的，因为这些区域并不会真的摆放物体，
     // 其他物体的膨胀轮廓是可以跟它们重叠的。
     std::for_each(unselected.begin(), unselected.end(),
-        [&](auto& ap) { ap.inflation = !ap.is_virt_object ? (params.min_obj_distance == 0 ? scaled(ap.brim_width) : params.min_obj_distance / 2)
+        [&](auto& ap) { ap.inflation = !ap.is_virt_object ? (ap.has_footprint ? footprint::footprint_inflation(params.min_obj_distance) : // FORK
+                                                             params.min_obj_distance == 0 ? scaled(ap.brim_width) : params.min_obj_distance / 2)
         : (ap.is_extrusion_cali_object ? 0 : scale_(exclusion_gap)); });
 }
 
