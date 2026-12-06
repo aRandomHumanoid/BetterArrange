@@ -48,22 +48,6 @@ template<class Visit> void for_each_extrusion(const ExtrusionEntityCollection &c
             visit(*entity);
 }
 
-// Support base at the layer's own height. The generator lowers the base under contact layers that are
-// not in step with it; such base is left alone.
-bool is_plain_base(const ExtrusionEntity &extrusion, double height)
-{
-    if (extrusion.role() != erSupportMaterial)
-        return false;
-    const auto at_height = [height](const ExtrusionPath &path) { return std::abs(path.height - height) < EPSILON; };
-    if (const auto *path = dynamic_cast<const ExtrusionPath *>(&extrusion))
-        return at_height(*path);
-    if (const auto *multipath = dynamic_cast<const ExtrusionMultiPath *>(&extrusion))
-        return std::all_of(multipath->paths.begin(), multipath->paths.end(), at_height);
-    if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(&extrusion))
-        return std::all_of(loop->paths.begin(), loop->paths.end(), at_height);
-    return false;
-}
-
 // A point well inside the area an extrusion covers. Not an end of an open path, which lies on the
 // edge of that area.
 Point inner_point(const ExtrusionEntity &extrusion)
@@ -94,7 +78,7 @@ LayerSupport analyze(const PrintObject &object, const SupportLayer &layer)
     std::vector<const ExtrusionEntity *> base;
     Polygons                             base_coverage, rest_coverage;
     for_each_extrusion(layer.support_fills, [&](const ExtrusionEntity &extrusion) {
-        if (is_plain_base(extrusion, layer.height)) {
+        if (footprint::is_plain_support_base(extrusion, layer.height)) {
             base.push_back(&extrusion);
             footprint::append_coverage(extrusion, base_coverage);
         } else
@@ -393,9 +377,7 @@ ExtrusionSet suppressed_support(const SharedSupportLayer &layer, const PrintInst
 uint64_t support_merge_signature(const PrintObject &object)
 {
     const PrintObjectConfig &config = object.config();
-    // Wiping into support only happens on tool changes, so it matters only with several filaments.
-    const bool wipes_into_support = config.flush_into_support.value && object.print()->extruders().size() > 1;
-    if (!object.has_support_material() || wipes_into_support || std::abs(object.slicing_parameters().belt_floor_shear_factor) > EPSILON)
+    if (!object.has_support_material() || std::abs(object.slicing_parameters().belt_floor_shear_factor) > EPSILON)
         return 0;
     const SupportParameters params(object);
     if (params.has_base_interfaces() ||
@@ -419,11 +401,14 @@ SharedSupports merge_supports(const Print &print)
     if (!print.config().support_merge_across_objects.value || print.config().print_sequence == PrintSequence::ByObject)
         return out;
 
+    // Wiping into support plans its purge volume per object; it happens only on tool changes.
+    const bool several_filaments = print.extruders().size() > 1;
+
     // The support layers of every instance, by layer bottom and top.
     std::map<std::pair<coord_t, coord_t>, std::vector<Candidate>> by_height;
     for (const PrintObject *object : print.objects()) {
         const uint64_t signature = support_merge_signature(*object);
-        if (signature == 0)
+        if (signature == 0 || (several_filaments && object->config().flush_into_support.value))
             continue;
         const auto layers = object->support_layers();
         // Raft layers are filled with their own spacing and flow.

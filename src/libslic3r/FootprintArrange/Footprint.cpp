@@ -32,6 +32,20 @@ void append_coverage(const ExtrusionEntity &extrusion, Polygons &out)
     append(out, union_(extrusion.polygons_covered_by_width(0.f)));
 }
 
+bool is_plain_support_base(const ExtrusionEntity &extrusion, double layer_height)
+{
+    if (extrusion.role() != erSupportMaterial)
+        return false;
+    const auto at_height = [layer_height](const ExtrusionPath &path) { return std::abs(path.height - layer_height) < EPSILON; };
+    if (const auto *path = dynamic_cast<const ExtrusionPath *>(&extrusion))
+        return at_height(*path);
+    if (const auto *multipath = dynamic_cast<const ExtrusionMultiPath *>(&extrusion))
+        return std::all_of(multipath->paths.begin(), multipath->paths.end(), at_height);
+    if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(&extrusion))
+        return std::all_of(loop->paths.begin(), loop->paths.end(), at_height);
+    return false;
+}
+
 namespace {
 
 double total_area(const ExPolygons &expolygons)
@@ -49,15 +63,15 @@ Point local_to_frame(const PrintInstance &instance)
     return instance.shift - Point(scaled<coord_t>(offset.x()), scaled<coord_t>(offset.y()));
 }
 
-// Adds the area an extrusion covers to `hard` when it is support interface, otherwise to `soft`.
-void append_support_coverage(const ExtrusionEntity &entity, Polygons &hard, Polygons &soft)
+// Adds the area an extrusion covers to `soft` when it is plain support base, otherwise to `hard`.
+void append_support_coverage(const ExtrusionEntity &entity, double layer_height, Polygons &hard, Polygons &soft)
 {
     if (const auto *collection = dynamic_cast<const ExtrusionEntityCollection *>(&entity)) {
         for (const ExtrusionEntity *child : collection->entities)
-            append_support_coverage(*child, hard, soft);
+            append_support_coverage(*child, layer_height, hard, soft);
         return;
     }
-    append_coverage(entity, entity.role() == erSupportMaterialInterface ? hard : soft);
+    append_coverage(entity, is_plain_support_base(entity, layer_height) ? soft : hard);
 }
 
 // Fuzzy skin moves the outer wall off the slice outline by up to its thickness.
@@ -216,7 +230,7 @@ std::vector<LayerOutline> extract_layers(const PrintObject &object)
         } else {
             const SupportLayer &layer = *object.support_layers()[i - num_layers];
             Polygons            hard, soft;
-            append_support_coverage(layer.support_fills, hard, soft);
+            append_support_coverage(layer.support_fills, layer.height, hard, soft);
             out.z_lo    = scaled_z(layer.print_z - layer.height);
             out.z_hi    = scaled_z(layer.print_z);
             out.hard    = closing_ex(hard, closing);

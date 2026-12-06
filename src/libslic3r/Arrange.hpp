@@ -104,9 +104,20 @@ struct ArrangePolygon {
         Polygon hull;
         coord_t z_lo = 0;
         coord_t z_hi = 0;
+        // With a merge_signature: hull split into the hulls of the hard outline and the brim, and of
+        // the soft outline (plain support base).
+        Polygon hard_hull;
+        Polygon soft_hull;
     };
     std::vector<Band> bands;
     coord_t   z_clearance{ 0 };
+    // FORK: support merging (Support/SupportMerge.hpp). Two items' soft outlines may overlap where the
+    // merge pass prints them once: both have the same merge_signature, not 0, both bands lie above
+    // their merge_floor (the raft), and every pair of their support layers [z_lo, z_hi) that overlap
+    // in height is the same layer (support_layers_match()).
+    uint64_t merge_signature{ 0 };
+    coord_t  merge_floor{ 0 };
+    std::shared_ptr<const std::vector<std::pair<coord_t, coord_t>>> support_layers;
     std::string name;
 
     // If empty, any rotation is allowed (currently unsupported)
@@ -248,6 +259,11 @@ bool has_bed_exclusion_regions(const ArrangePolygons& polygons);
 // FORK: whether arrange keeps these two items apart: always, except a bed exclusion volume that
 // doesn't apply to the other item's height range or nozzles.
 bool items_may_collide(const ArrangePolygon &candidate, const ArrangePolygon &packed);
+
+// FORK: whether every support layer of `a` within [a_lo, a_hi) that overlaps one of `b` within
+// [b_lo, b_hi) in height is that same layer. Each list is sorted, and its layers don't overlap.
+bool support_layers_match(const std::vector<std::pair<coord_t, coord_t>> &a, coord_t a_lo, coord_t a_hi,
+                          const std::vector<std::pair<coord_t, coord_t>> &b, coord_t b_lo, coord_t b_hi);
 bool bed_exclusion_applies(const ArrangePolygon& item, const ArrangePolygon& fixed_item);
 
 Points get_shrink_bedpts(const DynamicPrintConfig* print_cfg, const ArrangeParams& params);

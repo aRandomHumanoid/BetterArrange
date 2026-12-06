@@ -1,5 +1,6 @@
 #include "FootprintPrint.hpp"
 
+#include "libslic3r/Layer.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/TriangleMesh.hpp"
@@ -54,13 +55,15 @@ private:
     uint64_t m_state = 0;
 };
 
-// Keys that only place things on the bed, or that the footprint print overrides.
+// Keys that only place things on the bed, that the footprint print overrides, or that don't change
+// what one part prints.
 const std::set<std::string> &placement_keys()
 {
     static const std::set<std::string> keys{
         "printable_area", "extruder_printable_area", "bed_exclude_area", "bed_exclude_volumes",
         "extruder_bed_exclude_volumes", "wipe_tower_x", "wipe_tower_y", "wipe_tower_rotation_angle",
         "skirt_loops", "skirt_distance", "skirt_height", "skirt_type", "draft_shield", "enable_prime_tower",
+        "support_merge_across_objects",
     };
     return keys;
 }
@@ -209,8 +212,13 @@ FootprintProfile FootprintSource::build(const BandParams &params, const std::fun
     print.process();
     if (print.objects().empty())
         return {};
-    const PrintObject &object = *print.objects().front();
-    return make_profile(extract_layers(object), extract_brim(object), params);
+    const PrintObject &object  = *print.objects().front();
+    FootprintProfile   profile = make_profile(extract_layers(object), extract_brim(object), params);
+    profile.merge_signature    = support_merge_signature(object);
+    profile.flush_into_support = object.config().flush_into_support.value;
+    if (const size_t raft = object.slicing_parameters().raft_layers(); raft > 0 && raft <= object.support_layers().size())
+        profile.merge_floor = scaled_z(object.support_layers()[raft - 1]->print_z);
+    return profile;
 }
 
 } // namespace Slic3r::footprint

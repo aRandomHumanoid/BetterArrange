@@ -8,6 +8,7 @@
 #include "libslic3r/Polygon.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -29,14 +30,19 @@ float support_gap_closing(const PrintObject &object);
 // way, which would cancel other coverage in a union, so it is unioned on its own first.
 void append_coverage(const ExtrusionEntity &extrusion, Polygons &out);
 
+// Support base printed at its layer's own height, which the support merge pass may print once for
+// several parts (Support/SupportMerge.hpp). A part's soft outline holds exactly this; the generator
+// lowers base under contact layers out of step with it, and that base, like interfaces, is hard.
+bool is_plain_support_base(const ExtrusionEntity &extrusion, double layer_height);
+
 // The printed outline of one layer. XY is in the instance frame: world orientation, relative to
 // the instance offset.
 struct LayerOutline
 {
     coord_t    z_lo = 0;      // bottom of the layer
     coord_t    z_hi = 0;      // top of the layer (print_z)
-    ExPolygons hard;          // part body and support interface
-    ExPolygons soft;          // support base and raft, including support brims
+    ExPolygons hard;          // part body and support other than plain base: interfaces, transitions
+    ExPolygons soft;          // plain support base, including raft base and support brims
     bool       support = false; // a support or raft layer rather than a layer of the part
 };
 
@@ -66,6 +72,12 @@ struct FootprintProfile
     BoundingBox                              bbox;           // of the shadow
     std::vector<std::pair<coord_t, coord_t>> support_layers; // [z_lo, z_hi] of every support and raft layer
     coord_t                                  max_layer_height = 0; // of the part's own layers
+    // Support merging (design doc section 6.7): the part's support_merge_signature(), 0 when its base
+    // never merges; whether it flushes into support, which stops merging when several filaments
+    // print; and the top of its raft, below which nothing merges.
+    uint64_t                                 merge_signature    = 0;
+    bool                                     flush_into_support = false;
+    coord_t                                  merge_floor        = 0;
 
     bool empty() const { return bands.empty(); }
 };

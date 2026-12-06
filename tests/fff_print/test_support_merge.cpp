@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "libslic3r/Arrange.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExtrusionEntityCollection.hpp"
+#include "libslic3r/FootprintArrange/FootprintArrange.hpp"
+#include "libslic3r/FootprintArrange/FootprintPrint.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
@@ -29,15 +32,21 @@ TriangleMesh mushroom()
     return mesh;
 }
 
-// Two copies of the mushroom whose caps are 2 mm apart. Their support, grown 3 mm past the caps,
-// overlaps in a 4 mm strip between them.
-void process_two_mushrooms(Print &print, Model &model, std::initializer_list<ConfigBase::SetDeserializeItem> items)
+DynamicPrintConfig mushroom_config(std::initializer_list<ConfigBase::SetDeserializeItem> items)
 {
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
     config.set_deserialize_strict({ { "enable_support", "1" }, { "support_type", "normal(auto)" }, { "support_expansion", "3" },
                                     { "layer_height", "0.2" }, { "initial_layer_print_height", "0.2" }, { "brim_type", "no_brim" },
                                     { "skirt_loops", "0" }, { "gcode_label_objects", "1" } });
     config.set_deserialize_strict(items);
+    return config;
+}
+
+// Two copies of the mushroom whose caps are 2 mm apart. Their support, grown 3 mm past the caps,
+// overlaps in a 4 mm strip between them.
+void process_two_mushrooms(Print &print, Model &model, std::initializer_list<ConfigBase::SetDeserializeItem> items)
+{
+    const DynamicPrintConfig config = mushroom_config(items);
 
     ModelObject *object = model.add_object();
     object->add_volume(mushroom());
@@ -173,4 +182,58 @@ TEST_CASE("Supports merge only when asked and printing by layer", "[SupportMerge
                               { { "support_merge_across_objects", "1" }, { "support_type", "tree(auto)" }, { "support_style", "tree_hybrid" } });
         CHECK(print.shared_supports().empty());
     }
+}
+
+TEST_CASE("Arranged by footprints, parts whose supports merge stand closer and print without conflicts", "[SupportMerge]")
+{
+    // Without support interfaces, the support under each cap is plain base all the way up, grown 3 mm
+    // past the cap. Merging lets one cap stand over the other's grown base instead of beside it.
+    const DynamicPrintConfig config = mushroom_config({ { "support_merge_across_objects", "1" }, { "support_interface_top_layers", "0" },
+                                                        { "support_interface_bottom_layers", "0" } });
+    Model        model;
+    ModelObject *object = model.add_object();
+    object->add_volume(mushroom());
+    object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    object->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    object->ensure_on_bed();
+    const footprint::FootprintProfile profile = footprint::FootprintSource(*object, *object->instances.front(), config).build({});
+    REQUIRE(profile.merge_signature != 0);
+
+    // The distance between the two copies' centres arranged with merging on or off, and the layout.
+    const auto arranged = [&](bool merge) {
+        footprint::LayerAware layer_aware;
+        layer_aware.merge_supports    = merge;
+        layer_aware.several_filaments = false;
+        arrangement::ArrangePolygons items(2);
+        for (size_t i = 0; i < items.size(); ++i) {
+            items[i].bed_idx      = 0;
+            items[i].itemid       = int(i);
+            items[i].footprint_id = 0;
+            items[i].inflation    = footprint::footprint_inflation(0);
+            footprint::apply_footprint(items[i], profile, &layer_aware);
+        }
+        arrangement::ArrangeParams params;
+        params.progressind = [](unsigned, std::string) {};
+        arrangement::arrange(items, BoundingBox(Point(0, 0), Point(scaled<coord_t>(250.), scaled<coord_t>(250.))), params);
+        REQUIRE(items[0].bed_idx == 0);
+        REQUIRE(items[1].bed_idx == 0);
+        const footprint::FootprintOf of = [&](int) { return footprint::FootprintLookup{ &profile, 0. }; };
+        CHECK(footprint::layout_collisions(items, {}, of, &layer_aware).empty());
+        return items;
+    };
+    const auto distance = [](const arrangement::ArrangePolygons &items) {
+        return unscale<double>((items[0].translation - items[1].translation).cast<double>().norm());
+    };
+    const arrangement::ArrangePolygons apart = arranged(false), merged = arranged(true);
+    INFO("centres " << distance(apart) << " mm apart without merging, " << distance(merged) << " mm with");
+    CHECK(distance(merged) < distance(apart) - 2.);
+
+    for (size_t i = 0; i < merged.size(); ++i)
+        object->instances[i]->set_offset(Vec3d(unscale<double>(merged[i].translation.x()), unscale<double>(merged[i].translation.y()), 0.));
+    object->ensure_on_bed();
+    Print print;
+    print.apply(model, config);
+    print.process();
+    CHECK_FALSE(print.shared_supports().empty());
+    CHECK_FALSE(print.get_conflict_result().has_value());
 }

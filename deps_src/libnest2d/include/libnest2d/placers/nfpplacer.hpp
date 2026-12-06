@@ -639,24 +639,37 @@ private:
 
     // FORK: the no-fit polygon of two items with footprint bands: one per pair of bands near each other
     // in height, each placed for the orbiting item's reference vertex as correctNfpPosition() does.
+    // Where two bands' soft parts may overlap, only the pairs of parts with a hard one are kept apart.
     static Shapes bandedNfps(const Item &fixed, const Item &orbiter)
     {
         using namespace nfp;
+        using Part = typename Item::BandPart;
         Shapes     out;
         const auto reference = orbiter.referenceVertex();
+        const auto add       = [&out, &reference](const RawShape &fixed_shape, const RawShape &orbiting_shape) {
+            if (shapelike::contourVertexCount(fixed_shape) == 0 || shapelike::contourVertexCount(orbiting_shape) == 0)
+                return;
+            auto result = noFitPolygon<NfpLevel::CONVEX_ONLY>(fixed_shape, orbiting_shape);
+            // The orbiting shape's leftmost bottom vertex touching the fixed shape's rightmost top one puts
+            // its rightmost top vertex on the nfp's reference point...
+            const auto top = rightmostUpVertex(orbiting_shape) + (rightmostUpVertex(fixed_shape) - leftmostDownVertex(orbiting_shape));
+            // ...which then moves to where the orbiting item's own reference vertex would be.
+            shapelike::translate(result.first, top - result.second + (reference - rightmostUpVertex(orbiting_shape)));
+            out.emplace_back(std::move(result.first));
+        };
         for (size_t i = 0; i < fixed.bands.size(); ++i) {
             const RawShape fixed_band = fixed.transformedBand(i);
             for (size_t j = 0; j < orbiter.bands.size(); ++j) {
                 if (!fixed.bandsMayCollide(i, orbiter, j))
                     continue;
-                const RawShape orbiting_band = orbiter.transformedBand(j);
-                auto           result        = noFitPolygon<NfpLevel::CONVEX_ONLY>(fixed_band, orbiting_band);
-                // The orbiting band's leftmost bottom vertex touching the fixed band's rightmost top one puts
-                // its rightmost top vertex on the nfp's reference point...
-                const auto top = rightmostUpVertex(orbiting_band) + (rightmostUpVertex(fixed_band) - leftmostDownVertex(orbiting_band));
-                // ...which then moves to where the orbiting item's own reference vertex would be.
-                shapelike::translate(result.first, top - result.second + (reference - rightmostUpVertex(orbiting_band)));
-                out.emplace_back(std::move(result.first));
+                if (fixed.bandsMayMerge(i, orbiter, j)) {
+                    const RawShape fixed_hard    = fixed.transformedBand(i, Part::Hard);
+                    const RawShape orbiting_hard = orbiter.transformedBand(j, Part::Hard);
+                    add(fixed_hard, orbiting_hard);
+                    add(fixed_hard, orbiter.transformedBand(j, Part::Soft));
+                    add(fixed.transformedBand(i, Part::Soft), orbiting_hard);
+                } else
+                    add(fixed_band, orbiter.transformedBand(j));
             }
         }
         return out;

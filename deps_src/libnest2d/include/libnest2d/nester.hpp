@@ -1,6 +1,7 @@
 #ifndef NESTER_HPP
 #define NESTER_HPP
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 #include <map>
@@ -54,7 +55,7 @@ class _Item {
     mutable bool area_cache_valid_ = false;
     mutable RawShape inflate_cache_;
     mutable bool inflate_cache_valid_ = false;
-    mutable std::vector<RawShape> band_inflate_cache_; // FORK: bands, inflated
+    mutable std::vector<std::array<RawShape, 3>> band_inflate_cache_; // FORK: bands and their parts, inflated
 
     enum class Convexity: char {
         UNCHECKED,
@@ -98,14 +99,27 @@ public:
     // convex shape in the item's own frame, like the item's shape, with the height range it fills.
     // Two items that both have bands keep apart only the bands within z_clearance of each other in
     // height; the item's shape is the hull of all its bands.
+    // With a merge_signature, a band's shape is also split into hard and soft parts. The soft part
+    // (plain support base) may overlap another item's where support merging prints them once.
     struct Band
     {
         RawShape shape;
         Coord    z_lo = 0;
         Coord    z_hi = 0;
+        RawShape hard;
+        RawShape soft;
     };
+    enum class BandPart { Whole, Hard, Soft };
+    using SupportLayers = std::vector<std::pair<Coord, Coord>>;
     std::vector<Band> bands;
     Coord             z_clearance = 0; // least vertical gap this item's bands need from another item's
+    // Support merging: two items' soft parts may overlap if they have the same merge_signature, not 0,
+    // both bands lie above their merge_floor, and layers_match() finds the same support layers
+    // wherever the two bands' layers overlap in height.
+    uint64_t                             merge_signature = 0;
+    Coord                                merge_floor     = 0;
+    std::shared_ptr<const SupportLayers> support_layers;
+    bool (*layers_match)(const SupportLayers &, Coord, Coord, const SupportLayers &, Coord, Coord) = nullptr;
 
     // Whether band `a` of this item and band `b` of `other` must be kept apart.
     bool bandsMayCollide(size_t a, const _Item &other, size_t b) const
@@ -114,18 +128,31 @@ public:
         return bands[a].z_lo < other.bands[b].z_hi + gap && other.bands[b].z_lo < bands[a].z_hi + gap;
     }
 
-    // A band transformed as the item is: inflated, rotated and translated.
-    RawShape transformedBand(size_t idx) const
+    // Whether the soft parts of band `a` of this item and band `b` of `other` may overlap.
+    bool bandsMayMerge(size_t a, const _Item &other, size_t b) const
+    {
+        return merge_signature != 0 && merge_signature == other.merge_signature && layers_match != nullptr &&
+               bands[a].z_lo >= merge_floor && other.bands[b].z_lo >= other.merge_floor &&
+               layers_match(*support_layers, bands[a].z_lo, bands[a].z_hi, *other.support_layers, other.bands[b].z_lo, other.bands[b].z_hi);
+    }
+
+    // A band, or a part of it, transformed as the item is: inflated, rotated and translated. Empty
+    // when the band has no such part.
+    RawShape transformedBand(size_t idx, BandPart part = BandPart::Whole) const
     {
         if (band_inflate_cache_.size() != bands.size()) {
             band_inflate_cache_.clear();
-            for (const Band &band : bands) {
-                band_inflate_cache_.push_back(band.shape);
-                if (has_inflation_)
-                    sl::offset(band_inflate_cache_.back(), inflation_);
-            }
+            const auto inflated = [this](RawShape shape) {
+                if (has_inflation_ && sl::contourVertexCount(shape) > 0)
+                    sl::offset(shape, inflation_);
+                return shape;
+            };
+            for (const Band &band : bands)
+                band_inflate_cache_.push_back({ inflated(band.shape), inflated(band.hard), inflated(band.soft) });
         }
-        RawShape shape = band_inflate_cache_[idx];
+        RawShape shape = band_inflate_cache_[idx][size_t(part)];
+        if (sl::contourVertexCount(shape) == 0)
+            return shape;
         if (has_rotation_)
             sl::rotate(shape, rotation_);
         if (has_translation_)

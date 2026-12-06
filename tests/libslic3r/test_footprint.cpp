@@ -411,3 +411,139 @@ TEST_CASE("The footprint cache drops the least recently used profile when full",
     CHECK(cache.find(2) == nullptr);
     CHECK(cache.find(3) != nullptr);
 }
+
+namespace {
+
+// A 10 mm pillar, 10 mm tall, in a support base 30 mm square around it, both on layers
+// `layer_height` mm tall, with support merge signature 42.
+FootprintProfile pillar_on_support(double layer_height = 0.5)
+{
+    std::vector<LayerOutline> layers;
+    for (double z = 0.; z < 10. - EPSILON; z += layer_height) {
+        const double top = std::min(10., z + layer_height);
+        layers.push_back(layer(z, top, square(10., 10., 10.)));
+        layers.push_back(layer(z, top, {}, square(0., 0., 30.), true));
+    }
+    FootprintProfile profile = make_profile(std::move(layers), {}, BandParams{});
+    profile.merge_signature  = 42;
+    return profile;
+}
+
+} // namespace
+
+TEST_CASE("Support layers match where every pair overlapping in height is the same layer", "[Footprint]")
+{
+    using Layers = std::vector<std::pair<coord_t, coord_t>>;
+    const Layers fine{ { 0, 2 }, { 2, 4 }, { 4, 6 }, { 6, 8 } }, coarse{ { 0, 2 }, { 2, 5 }, { 5, 8 } };
+    CHECK(arrangement::support_layers_match(fine, 0, 8, fine, 0, 8));
+    CHECK(arrangement::support_layers_match(fine, 0, 2, coarse, 0, 2));
+    CHECK_FALSE(arrangement::support_layers_match(fine, 0, 8, coarse, 0, 8));
+    CHECK_FALSE(arrangement::support_layers_match(fine, 2, 4, coarse, 2, 5));
+    // Bands apart in height have no layers that overlap.
+    CHECK(arrangement::support_layers_match(fine, 0, 4, coarse, 5, 8));
+}
+
+TEST_CASE("Only parts that may merge supports get split bands and merge data", "[Footprint]")
+{
+    const FootprintProfile profile = pillar_on_support();
+    LayerAware             layer_aware;
+    layer_aware.several_filaments = false;
+    arrangement::ArrangePolygon item;
+
+    SECTION("merging off")
+    {
+        apply_footprint(item, profile, &layer_aware);
+        CHECK(item.merge_signature == 0);
+        CHECK_FALSE(item.support_layers);
+        for (const arrangement::ArrangePolygon::Band &band : item.bands)
+            CHECK(band.soft_hull.empty());
+    }
+    SECTION("merging on")
+    {
+        layer_aware.merge_supports = true;
+        apply_footprint(item, profile, &layer_aware);
+        CHECK(item.merge_signature == 42);
+        REQUIRE(item.support_layers);
+        CHECK(*item.support_layers == profile.support_layers);
+        for (const arrangement::ArrangePolygon::Band &band : item.bands) {
+            CHECK(band.soft_hull.size() >= 3);
+            CHECK(band.hard_hull.size() >= 3);
+        }
+    }
+    SECTION("flushing into support stops merging only with several filaments")
+    {
+        FootprintProfile flushing   = profile;
+        flushing.flush_into_support = true;
+        layer_aware.merge_supports  = true;
+        CHECK(merge_signature(flushing, layer_aware) == 42);
+        layer_aware.several_filaments = true;
+        CHECK(merge_signature(flushing, layer_aware) == 0);
+        CHECK(merge_signature(profile, layer_aware) == 42);
+    }
+}
+
+TEST_CASE("Parts whose support bases merge may overlap them, never their bodies", "[Footprint]")
+{
+    // Side by side, the 30 mm footprints need 60 mm; with their bases overlapping, the pillars need
+    // only stay out of each other's base: 50 mm.
+    const FootprintProfile profile = pillar_on_support();
+    const bool             merge   = GENERATE(true, false);
+    LayerAware             layer_aware;
+    layer_aware.merge_supports    = merge;
+    layer_aware.several_filaments = false;
+    arrangement::ArrangePolygons items(2);
+    for (size_t i = 0; i < items.size(); ++i) {
+        items[i].bed_idx      = 0;
+        items[i].itemid       = int(i);
+        items[i].footprint_id = int(i);
+        apply_footprint(items[i], profile, &layer_aware);
+    }
+    arrangement::ArrangeParams params;
+    params.progressind = [](unsigned, std::string) {};
+    arrangement::arrange(items, BoundingBox(Point(0, 0), Point(mm(56.), mm(32.))), params);
+
+    const bool together = items[0].bed_idx == 0 && items[1].bed_idx == 0;
+    CHECK(together == merge);
+    const FootprintOf footprint_of = [&](int) { return FootprintLookup{ &profile, 0. }; };
+    CHECK(layout_collisions(items, {}, footprint_of, &layer_aware).empty());
+}
+
+TEST_CASE("The layout check lets support bases overlap only on the same support layers", "[Footprint]")
+{
+    LayerAware layer_aware;
+    layer_aware.merge_supports    = true;
+    layer_aware.several_filaments = false;
+    const FootprintProfile same = pillar_on_support(), other = pillar_on_support(0.4);
+    auto placed = [&](const FootprintProfile &profile, int id, double x) {
+        arrangement::ArrangePolygon item;
+        item.footprint_id = id;
+        item.bed_idx      = 0;
+        apply_footprint(item, profile, &layer_aware);
+        item.translation = Point(mm(x), 0);
+        return item;
+    };
+
+    SECTION("bases overlap, bodies apart")
+    {
+        const FootprintOf of = [&](int) { return FootprintLookup{ &same, 0. }; };
+        CHECK(layout_collisions({ placed(same, 0, 0.), placed(same, 1, 21.) }, {}, of, &layer_aware).empty());
+        CHECK(layout_collisions({ placed(same, 0, 0.), placed(same, 1, 21.) }, {}, of).size() == 2);
+    }
+    SECTION("a body in the other's base")
+    {
+        const FootprintOf of = [&](int) { return FootprintLookup{ &same, 0. }; };
+        CHECK(layout_collisions({ placed(same, 0, 0.), placed(same, 1, 15.) }, {}, of, &layer_aware).size() == 2);
+    }
+    SECTION("other support layers")
+    {
+        const FootprintOf of = [&](int id) { return FootprintLookup{ id == 0 ? &same : &other, 0. }; };
+        CHECK(layout_collisions({ placed(same, 0, 0.), placed(other, 1, 21.) }, {}, of, &layer_aware).size() == 2);
+    }
+    SECTION("a raft")
+    {
+        FootprintProfile raft = same;
+        raft.merge_floor      = scaled_z(1.);
+        const FootprintOf of  = [&](int) { return FootprintLookup{ &raft, 0. }; };
+        CHECK(layout_collisions({ placed(raft, 0, 0.), placed(raft, 1, 21.) }, {}, of, &layer_aware).size() == 2);
+    }
+}

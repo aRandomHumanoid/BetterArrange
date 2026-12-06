@@ -22,19 +22,27 @@ struct LayerAware
 {
     size_t  max_bands   = 6;                                // hulls per item for the nester
     coord_t z_clearance = coord_t(1. / SCALING_FACTOR);     // least vertical gap between parts
+    // Support merging (section 6.7): whether support_merge_across_objects is on, and whether several
+    // filaments print, which keeps parts that flush into support from merging.
+    bool merge_supports    = false;
+    bool several_filaments = true;
 };
 
+// The signature under which a part's support base may overlap another part's, 0 when it may not.
+uint64_t merge_signature(const FootprintProfile &profile, const LayerAware &layer_aware);
+
 // Groups a profile's bands into at most `max_bands` convex hulls, merging the neighbors whose
-// merged hull grows least. Each hull covers everything its bands print.
-std::vector<arrangement::ArrangePolygon::Band> nesting_bands(const FootprintProfile &profile, size_t max_bands);
+// merged hull grows least. Each hull covers everything its bands print. With `split`, each band also
+// gets the hulls of its hard outline and brim, and of its soft outline.
+std::vector<arrangement::ArrangePolygon::Band> nesting_bands(const FootprintProfile &profile, size_t max_bands, bool split = false);
 
 // The vertical gap two parts keep: the setting, but never less than twice the larger layer height.
 coord_t z_clearance(const FootprintProfile &profile, coord_t setting);
 
 // Replaces an arrange item's outline with the convex hull of everything its part prints, in the
 // item's frame (Z rotation removed, relative to the instance offset). With `layer_aware`, also gives
-// it height bands, so a short part may stand under another part's overhang. The profile must have
-// been built at the item's current rotation.
+// it height bands, so a short part may stand under another part's overhang, and what support merging
+// needs. The profile must have been built at the item's current rotation.
 void apply_footprint(arrangement::ArrangePolygon &item, const FootprintProfile &profile, const LayerAware *layer_aware = nullptr);
 
 // How much arrange grows an item that has a footprint: half the spacing, or with automatic spacing
@@ -54,8 +62,11 @@ using FootprintOf = std::function<FootprintLookup(int footprint_id)>;
 // uses, so a correct layout never fails. Returns the indices into `moved` of placed items that
 // overlap another moved item, or a fixed item they may collide with, on the same bed. Items with a
 // footprint are checked with their footprint's outline rather than its hull; two items with bands
-// collide only where the profile's bands within their z_clearance of each other overlap.
+// collide only where the profile's bands within their z_clearance of each other overlap. With
+// `layer_aware` allowing support merging, two bands' soft outlines may overlap by the rule the nester
+// applies to nesting bands (arrangement::support_layers_match()), which holds for the profile bands
+// inside them whenever it holds for the nesting bands.
 std::vector<size_t> layout_collisions(const arrangement::ArrangePolygons &moved, const arrangement::ArrangePolygons &fixed,
-                                      const FootprintOf &footprint_of);
+                                      const FootprintOf &footprint_of, const LayerAware *layer_aware = nullptr);
 
 } // namespace Slic3r::footprint

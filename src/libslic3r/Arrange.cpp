@@ -137,6 +137,27 @@ static bool bed_exclusion_applies_impl(const T &item, const T &fixed_item)
 }
 
 // FORK: the same rule as the placer's should_check_collision below.
+bool support_layers_match(const std::vector<std::pair<coord_t, coord_t>> &a, coord_t a_lo, coord_t a_hi,
+                          const std::vector<std::pair<coord_t, coord_t>> &b, coord_t b_lo, coord_t b_hi)
+{
+    const auto within = [](const std::pair<coord_t, coord_t> &layer, coord_t lo, coord_t hi) { return layer.first < hi && lo < layer.second; };
+    for (size_t i = 0, j = 0; i < a.size() && j < b.size();) {
+        if (!within(a[i], a_lo, a_hi))
+            ++i;
+        else if (!within(b[j], b_lo, b_hi))
+            ++j;
+        else if (a[i].second <= b[j].first)
+            ++i;
+        else if (b[j].second <= a[i].first)
+            ++j;
+        else if (a[i] != b[j])
+            return false;
+        else
+            ++i, ++j;
+    }
+    return true;
+}
+
 bool items_may_collide(const ArrangePolygon &candidate, const ArrangePolygon &packed)
 {
     if (packed.is_bed_exclusion)
@@ -1414,14 +1435,21 @@ static void process_arrangeable(const ArrangePolygon &arrpoly,
     item.inflation(arrpoly.inflation);
     item.filament_temp_type = arrpoly.filament_temp_type;
     // FORK: footprint bands, clockwise like the item's shape.
-    for (const ArrangePolygon::Band &band : arrpoly.bands) {
-        Polygon hull = band.hull;
+    const auto clockwise = [](Polygon hull) {
         if (hull.is_counter_clockwise())
             hull.reverse();
-        if (hull.size() >= 3)
-            item.bands.push_back({ ExPolygon(std::move(hull)), band.z_lo, band.z_hi });
-    }
+        return hull.size() >= 3 ? ExPolygon(std::move(hull)) : ExPolygon();
+    };
+    for (const ArrangePolygon::Band &band : arrpoly.bands)
+        if (band.hull.size() >= 3)
+            item.bands.push_back({ clockwise(band.hull), band.z_lo, band.z_hi, clockwise(band.hard_hull), clockwise(band.soft_hull) });
     item.z_clearance = arrpoly.z_clearance;
+    if (arrpoly.merge_signature != 0 && arrpoly.support_layers) {
+        item.merge_signature = arrpoly.merge_signature;
+        item.merge_floor     = arrpoly.merge_floor;
+        item.support_layers  = arrpoly.support_layers;
+        item.layers_match    = support_layers_match;
+    }
 }
 
 template<class Fn> auto call_with_bed(const Points &bed, Fn &&fn)

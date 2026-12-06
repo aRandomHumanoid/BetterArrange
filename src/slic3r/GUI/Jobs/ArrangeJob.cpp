@@ -369,8 +369,8 @@ bool ArrangeJob::refresh_turned_footprints(Ctl &ctl)
 // FORK
 bool ArrangeJob::footprint_layout_valid() const
 {
-    const std::vector<size_t> colliding = footprint::layout_collisions(m_selected, m_unselected,
-                                                                       [this](int id) { return m_footprints.lookup(id); });
+    const std::vector<size_t> colliding = footprint::layout_collisions(
+        m_selected, m_unselected, [this](int id) { return m_footprints.lookup(id); }, m_layer_aware ? &*m_layer_aware : nullptr);
     for (const size_t i : colliding)
         BOOST_LOG_TRIVIAL(error) << "Arrange: \"" << m_selected[i].name << "\" overlaps another item after arranging by footprints";
     return colliding.empty();
@@ -775,6 +775,13 @@ void ArrangeJob::prepare()
 
     Model::setExtruderParams(config, numExtruders);
     Model::setPrintSpeedTable(config, print_config);
+
+    // FORK: whether support bases may overlap where the merge pass prints them once. With several
+    // filaments, parts that flush into support never merge; the plate's filaments aren't known yet.
+    if (m_layer_aware) {
+        m_layer_aware->merge_supports    = config.opt_bool("support_merge_across_objects");
+        m_layer_aware->several_filaments = numExtruders > 1;
+    }
 
     int state = m_plater->get_prepare_state();
     if (state == Job::JobPrepareState::PREPARE_STATE_DEFAULT) {

@@ -71,9 +71,10 @@ ExtrusionSet suppressed_support(const SharedSupportLayer &layer, const PrintInst
                                 const std::vector<bool> *printed = nullptr);
 
 // Whether two objects' support bases may print as one: the same filaments, generator, pattern,
-// spacing and line width. 0 when an object's base cannot be shared: no support, wiping into
-// support with several filaments, which plans purge volume per object, a base interface under a soluble interface,
-// or a support generator whose fills are not redone here.
+// spacing and line width. 0 when an object's base cannot be shared: no support, a belt printer, a
+// base interface under a soluble interface, or a support generator whose fills are not redone here.
+// merge_supports() also leaves out objects that flush into support when several filaments print,
+// as that plans purge volume per object.
 uint64_t support_merge_signature(const PrintObject &object);
 
 // Finds where the support bases of different instances overlap on a layer they share exactly, and

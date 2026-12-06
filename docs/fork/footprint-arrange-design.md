@@ -119,8 +119,8 @@ What this means for the plan:
 | Shadow | Union of a part’s printed outline over all heights. Used as a cheap first-pass collision test. |
 | Footprint profile | A part’s printed outlines, grouped into Z bands. Stored relative to the object. |
 | Band | A height range `[z_lo, z_hi)` whose outline is the union of every layer it covers. |
-| Hard outline | Part body and support interface layers. Collides with everything. |
-| Soft outline | Support base and raft, including support brims, which Orca generates as part of the support itself. Collides with hard outlines and body brims, and with other soft outlines unless merging is allowed for that pair over that height range (section 6.7). |
+| Hard outline | Part body, and every support extrusion that isn't plain base: interfaces, transitions, ironing, and base the generator lowered under contact layers out of step with it. Collides with everything. |
+| Soft outline | Plain support base: base extrusions at their layer's own height, including raft base and support brims, which Orca generates as part of the support itself. This is exactly what the merge pass can print once (section 6.7). Collides with hard outlines and body brims, and with other soft outlines unless merging is allowed for that pair of bands (section 6.7). |
 | Brim outline | The brim around the object’s body, as generated for that object alone. First band only. Collides with hard and soft outlines, but not with other brims (section 6.3). |
 | Z clearance | Minimum vertical gap between outlines of different parts that overlap in XY (section 6.3). |
 | Merge signature | Hash of the settings that must match for two objects’ support bases to merge (section 6.7). |
@@ -288,7 +288,7 @@ Parts A and B, at offsets `tA` and `tB`, collide if a band `a` of A and a band `
 | hard vs soft | Always |
 | brim vs hard or soft | Always |
 | brim vs brim | Never. Orca already resolves overlapping brims: the earlier object keeps the overlap, or touching brims are combined (V3). |
-| soft vs soft | Unless `can_merge_soft` allows it over the height range where the two bands overlap (section 6.7). Bands that are within `c` but don’t overlap are never mergeable. |
+| soft vs soft | Unless merging is allowed for the pair of bands (section 6.7, “Effect on arrange”): the same merge signature, both bands above their raft, and every pair of their support layers that overlap in height is the same layer. Bands apart in height have no such pair, so their soft outlines may overlap: one support column then stands on the other. |
 
 Bands are compared by height range, not layer index, so parts with different layer heights compare correctly.
 
@@ -520,13 +520,21 @@ Firmware like Klipper can cancel one labeled object mid-print. If a shared regio
 
 When merging is enabled, soft-vs-soft pairs that `can_merge_soft` allows are ignored by the collision model, so support bases can overlap and the arranger can place parts closer together.
 
+As built (M4b): the predicate is `arrangement::support_layers_match()` (`Arrange.cpp`) plus a signature and raft check, and the nester and the independent check both call it.
+
+- **Rule.** Two bands' soft outlines may overlap when the items have the same merge signature, not 0; both bands start at or above their item's raft top (`merge_floor`); and every pair of their support layers that overlap in height is the same layer. The merge pass merges islands on layers with exactly equal bottoms and tops, so it prints any overlap this allows once. A per-band key was tried first and dropped: keys never match between different bands of two parts, such as one part's first-layer band and the other's next band, and those pairs are within the clearance, so no overlap was ever allowed.
+- **Signature.** The footprint print records `support_merge_signature()`, whether the part flushes into support, and its raft top in the profile. Arrange uses the signature only when `support_merge_across_objects` is on, and not for parts that flush into support when the project has several filaments. That is stricter than the print, which counts the filaments a plate actually uses, so arrange never allows an overlap the print won't merge. The setting doesn't change a footprint, so it isn't part of the profile's config key.
+- **Nester.** With a signature, each nesting band also carries the hulls of its hard outline and brim, and of its soft outline. For a pair of bands that may merge, `bandedNfps` keeps apart only hard–hard, hard–soft and soft–hard; otherwise the whole hulls, as before. `_Item` carries the signature, the raft top, the support layers and a pointer to the rule, so libnest2d stays independent of libslic3r.
+- **Independent check.** `layout_collisions()` takes the same `LayerAware` and applies the rule to the profile's own bands, with exact outlines. The rule holding for two nesting bands implies it holds for the profile bands inside them, so a layout the nester finds never fails the check.
+- **Result.** In the end-to-end test, two mushrooms without support interfaces whose base is grown 3 mm past the cap stand with their centres 39.4 mm apart instead of 46.4 mm. Slicing them there merges their bases and reports no conflict. With interfaces, expansion widens the interfaces too, and those are hard, so mushrooms gain little. Organic trees, whose trunks flare at the bed below interfaces that stay apart, are where merging should help most. That still needs a fixture (fixture 1).
+
 #### Preview
 
 v1 prints shared regions with the normal support role, so the preview and its legend don’t change. A separate “Shared support” legend entry can come later.
 
 #### As built (M4)
 
-The printing side is in `Support/SupportMerge.{hpp,cpp}`, with hooks in `Print`, `GCode` and `ConflictChecker`. Arrange doesn’t use it yet (M4b). It differs from the plan above in these ways:
+The printing side is in `Support/SupportMerge.{hpp,cpp}`, with hooks in `Print`, `GCode` and `ConflictChecker`; arrange's side is under “Effect on arrange” below. It differs from the plan above in these ways:
 
 - **Suppression is exact.** Each shared region lists, per instance, the support extrusions it replaces, as sorted pointers into the support layer. G-code export and the conflict checker skip exactly those. There is no point test and no clipping fallback.
 - **Islands.** An island is the closing of the coverage of an object’s *plain* base extrusions (role `erSupportMaterial` at the layer’s own height) on a layer. Each extrusion is assigned to the island holding a point strictly inside its coverage. An open path’s end lies on the edge of its butt-capped coverage, so the end isn’t used. Each extrusion’s coverage is unioned on its own before it meets others: a closed path’s coverage can come out clockwise and would cancel its neighbours in a non-zero union. The footprint extraction had the same latent bug and now uses the same helper (`footprint::append_coverage`).
@@ -538,7 +546,7 @@ The printing side is in `Support/SupportMerge.{hpp,cpp}`, with hooks in `Print`,
 - **Conflict checker.** Each instance’s support layers drop the replaced extrusions and gain the regions that print at its origin, owned by that instance.
 - **Invalidation.** `psSupportMerge` follows `psSkirtBrim` and is now `psSlicingFinished`. It is invalidated by any object step, by instances moving, by objects being added or removed, and by changes to `support_merge_across_objects` or `print_sequence`.
 
-Tests (`tests/fff_print/test_support_merge.cpp`): two copies of a mushroom whose supports overlap. Every replaced extrusion is plain base inside its region; less support is extruded; shared support is outside object labels; off by default, not by object, not with Tree Hybrid. The test scene still reports a conflict at the top, where the two copies’ support *interfaces* overlap. Interfaces never merge, so that conflict is real and arrange must keep them apart (M4b).
+Tests (`tests/fff_print/test_support_merge.cpp`): two copies of a mushroom whose supports overlap. Every replaced extrusion is plain base inside its region; less support is extruded; shared support is outside object labels; off by default, not by object, not with Tree Hybrid. The test scene still reports a conflict at the top, where the two copies’ support *interfaces* overlap. Interfaces never merge, so that conflict is real. Arrange keeps interfaces apart, since they are hard outlines.
 
 ### 6.8 Verification and repair
 
@@ -668,7 +676,7 @@ Print the fixture scenes on at least one bed-slinger and one CoreXY printer. Con
 | M1: First-layer footprints | Backend A inside the existing pipeline, one convex polygon per item (hull of shadow, first-layer soft outline and brim); support-type margins replaced by the arrange spacing for profiled items; `LayoutValidator` for single-band profiles. | No first-layer conflicts on fixtures 1, 7, 8 and 9; every existing arrange constraint from V2 still holds; every layout passes the independent check (G5). |
 | M2: Z bands | Banded no-fit polygons with Z clearance in backend A; `LayoutValidator` extended to bands. | Fixture 2 tucks short parts under overhangs at the configured clearance; density gain over M1 measured for several `tau` values. |
 | M3: Concave engine | Benchmark the candidates first (section 6.4, “Choosing the engine”), after a code-quality review of any that come from other pull requests. Then add height bands, the effort budget and determinism to the winner. | Benchmark results recorded; the winner is denser than backend A on fixtures 2 and 3 at Medium effort; deterministic across runs and across save and reopen; passes the independent check. |
-| M4: Support merging | Resolve V7, V8 and V11. `psSupportMerge`, shared predicate, per-instance suppression, standalone fill, labels, conflict checker. | Fixtures 1 and 10 print with touching support bases and no conflicts; label tests pass in every mode. |
+| M4: Support merging | Resolve V7, V8 and V11. `psSupportMerge`, shared predicate, per-instance suppression, standalone fill, labels, conflict checker; then arrange lets mergeable support bases overlap (M4b). | Fixtures 1 and 10 print with touching support bases and no conflicts; label tests pass in every mode. |
 | M5: Repair and polish | Local re-arrange action, notifications, Fill Bed with footprints, background profiles, footprint overlay in the Prepare view, docs. | Property test passes on a large random set. |
 
 M1 is useful on its own and is the best candidate to offer upstream. It leaves libnest2d unchanged, which keeps the patch small.
