@@ -222,6 +222,8 @@ set(lisbslic3r_sources
     FootprintArrange/FootprintCache.hpp
     FootprintArrange/FootprintPrint.cpp
     FootprintArrange/FootprintPrint.hpp
+    FootprintArrange/RasterNester.cpp
+    FootprintArrange/RasterNester.hpp
     Format/3mf.cpp
     Format/3mf.hpp
     Format/AMF.cpp

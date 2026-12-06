@@ -732,6 +732,8 @@ public:
         bool  use_footprints     = true;
         // FORK: with footprints, let a short part stand under another part's overhang.
         bool  parts_under_overhangs = true;
+        // FORK: with footprints, nest by the parts' real outlines (raster nester) rather than their hulls.
+        bool  concave_nesting = true;
 
         // The Arrange options panel's rule between two of its options: Align to Y axis is off while auto
         // rotation is on. Returns whether that turned it off.

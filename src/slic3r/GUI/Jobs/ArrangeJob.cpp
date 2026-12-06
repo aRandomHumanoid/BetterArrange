@@ -1,6 +1,7 @@
 #include "ArrangeJob.hpp"
 
 #include "libslic3r/BuildVolume.hpp"
+#include "libslic3r/FootprintArrange/RasterNester.hpp" // FORK
 #include "libslic3r/SVG.hpp"
 #include "libslic3r/MTUtils.hpp"
 #include "libslic3r/PresetBundle.hpp"
@@ -766,6 +767,7 @@ void ArrangeJob::prepare()
     m_layer_aware.reset();
     if (m_use_footprints && arrange_settings.parts_under_overhangs)
         m_layer_aware.emplace();
+    m_concave_nesting = m_use_footprints && arrange_settings.concave_nesting;
 
     //BBS update extruder params and speed table before arranging
     const Slic3r::DynamicPrintConfig& config = wxGetApp().preset_bundle->full_config();
@@ -879,6 +881,11 @@ void ArrangeJob::process(Ctl &ctl)
         ctl.update_status(100, _u8L("Arranging canceled."));
         return;
     }
+    // FORK: backend B, the raster nester, on the footprints' real outlines, unless the plate needs a rule
+    // only libnest2d keeps: the rod clearance of a compacted prime tower.
+    const ArrangePolygons footprint_selected   = m_selected;
+    const ArrangePolygons footprint_unselected = m_unselected;
+    bool                  by_raster            = by_footprints && m_concave_nesting && params.compacted_tower_growth < 0;
 
     auto arrange_items = [&]() {
         update_arrange_items(m_selected, m_unselected, m_plater->config(), params);
@@ -916,7 +923,15 @@ void ArrangeJob::process(Ctl &ctl)
         }
 
         const ArrangePolygons before = imex.active() ? m_selected : ArrangePolygons();
-        arrangement::arrange(m_selected, m_unselected, bedpts, params);
+        if (by_raster && bedpts.size() >= 3) {
+            // Rotations multiply the rasters per part, so they get a coarser grid (design doc, section 6.4).
+            footprint::RasterOptions options;
+            options.cells = params.allow_rotations ? 640 : 960;
+            footprint::raster_arrange(m_selected, m_unselected, Polygon(bedpts), params,
+                                      [this](int id) { return m_footprints.lookup(id); }, options);
+        }
+        else
+            arrangement::arrange(m_selected, m_unselected, bedpts, params);
         if (!ctl.was_canceled())
             imex.finish(m_selected, before, m_unselected, params);
     };
@@ -941,13 +956,24 @@ void ArrangeJob::process(Ctl &ctl)
         }
     }
 
-    // FORK: a footprint layout that fails the independent check is a bug; arrange by hulls instead.
+    // FORK: a footprint layout that fails the independent check is a bug: the raster nester falls back to
+    // libnest2d on the same footprints, and that to hulls.
     if (by_footprints && !ctl.was_canceled() && !footprint_layout_valid()) {
-        m_selected           = hull_selected;
-        m_unselected         = hull_unselected;
-        params               = hull_params;
-        m_footprint_fallback = true;
-        arrange_items();
+        if (by_raster) {
+            BOOST_LOG_TRIVIAL(error) << "Arrange: the raster nester's layout failed the check, arranging by footprint hulls";
+            by_raster    = false;
+            m_selected   = footprint_selected;
+            m_unselected = footprint_unselected;
+            params       = hull_params;
+            arrange_items();
+        }
+        if (!ctl.was_canceled() && !footprint_layout_valid()) {
+            m_selected           = hull_selected;
+            m_unselected         = hull_unselected;
+            params               = hull_params;
+            m_footprint_fallback = true;
+            arrange_items();
+        }
     }
 
     // sort by item id

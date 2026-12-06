@@ -392,7 +392,25 @@ As built: until M4 adds merging, hard, soft and brim all collide, so each band i
 
 Limit: each band is still a convex hull, so this backend can’t nest into concavities.
 
-#### Backend B: jagua-rs/sparrow (M3+)
+#### Backend B as built: the raster nester (M3)
+
+`footprint::raster_arrange()` (`FootprintArrange/RasterNester.{hpp,cpp}`) is the kernel and search of Bambu Studio #13037. Its interface is reworked for footprint profiles, and it adds height slabs and support merge classes. `ArrangeJob` uses it whenever it arranges by footprints and "Nest into concave parts" is on, which is the default.
+
+- **Inputs.** Each item brings its profile through the same `FootprintOf` lookup the independent check uses.
+  - With bands (`LayerAware`), each band brings its real hard outline and brim, and its soft outline.
+  - Without bands, the item brings the profile's shadow.
+  - Items without a footprint use their `poly`.
+  - Holes are kept, so parts nest in holes and concavities.
+- **Grid.** The grid has 960 cells along the bed's longer side, or 640 when rotation is on: rotation multiplies the rasters per part and is otherwise too slow (14–20 s at 960 in the benchmark). Every outline is grown by its item's inflation plus half a cell diagonal and rasterized conservatively. Placed outlines therefore never come closer than the two inflations, which is exactly what the independent check tests. The pull request's trick of letting automatic spacing absorb half a cell is dropped, because the check would flag it.
+- **Height slabs.** Bands reach up by the clearance and are cut into at most 4 slabs at band edges. Adjacent slabs merge where that makes the fewest bands, weighted by area, cover more height, which can only add collisions. Two bands share a slab exactly when they are within the clearance.
+- **Merge classes.** Items with the same merge signature and identical support layers form a class; at most 3 classes with two or more members get grids. Each slab has an "any" grid and one "blocked for class m" grid per class. A hard outline tests "any" and is stamped into all of the slab's grids. A soft outline of class m tests "blocked for m" and is stamped into the rest. Identical support layers imply `support_layers_match()`, so the check accepts every overlap this allows.
+- **Search.** The search is as in the pull request: greedy plate by plate, with item orders × gravities run in parallel on TBB and the most placed area winning per plate. It then tries tall-first and any-angle passes, and aligns the pile. A fixed seed makes it deterministic; a unit test checks that two runs give identical layouts.
+- **Plate rules.** Orca's two hard rules carry over: compatible filament temperatures, and nesting extruder sets when multi-materials per plate are off. Plates needing the compacted prime tower's rod clearance, and non-polygon beds, use libnest2d (backend A). Rescue rotations, for parts that fit only diagonally, are tried only when rotation is on; the pull request tried them even with rotation off.
+- **Fallback.** A raster layout that fails the independent check is logged as a bug. The arrange falls back to backend A on the same footprints, then to hulls.
+- **Benchmark.** Without rotation, backend B is as dense as the pull request's nester or denser on every scenario, for example 4.478 plates instead of 4.559 on the 81 printer parts, in 0.7–1.2 s.
+- **Tests.** `tests/libslic3r/test_raster_nester.cpp` covers nesting in a hole, filling a concavity, spacing and determinism, tucking under an overhang only with bands, and overlapping support bases only where they merge. Each test also runs the independent check.
+
+#### Backend B candidate: jagua-rs/sparrow (not chosen)
 
 > The engine for this backend is chosen by a benchmark at the start of M3 (“Choosing the engine”, below). The design here is one candidate. Code from other candidates gets a code-quality review before it’s used.
 

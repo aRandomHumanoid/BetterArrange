@@ -2138,6 +2138,7 @@ void GLCanvas3D::load_arrange_settings()
     // FORK: by-layer printing only; by-object printing always arranges by hulls.
     load_bool("use_sliced_footprints",               m_arrange_settings_fff.use_footprints);
     load_bool("parts_under_overhangs",               m_arrange_settings_fff.parts_under_overhangs);
+    load_bool("concave_nesting",                     m_arrange_settings_fff.concave_nesting);
 
     //BBS: add specific arrange settings
     m_arrange_settings_fff_seq_print.is_seq_print = true;
@@ -7669,6 +7670,12 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
             imgui->tooltip(_L("Let a short part stand under another part's overhang when the overhang needs no support "
                               "there and starts at least 1 mm above the short part."),
                            imgui->scaled(20.f));
+        if (imgui->bbl_checkbox(_L("Nest into concave parts"), settings_out.concave_nesting))
+            appcfg->set("arrange", "concave_nesting", settings_out.concave_nesting);
+        if (ImGui::IsItemHovered())
+            imgui->tooltip(_L("Arrange by the parts' real outlines, holes included, so parts can sit in each other's "
+                              "gaps and openings."),
+                           imgui->scaled(20.f));
         imgui->disabled_end();
     }
 
@@ -7721,6 +7728,7 @@ void GLCanvas3D::_render_arrange_menu(float left, float right, float bottom, flo
         appcfg->erase("arrange", avoid_extrusion_key);
         appcfg->erase("arrange", "use_sliced_footprints"); // FORK
         appcfg->erase("arrange", "parts_under_overhangs"); // FORK
+        appcfg->erase("arrange", "concave_nesting");       // FORK
     }
     ImGui::PopStyleVar(1);
     imgui->end();

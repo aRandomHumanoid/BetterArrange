@@ -16,6 +16,8 @@
 
 #include "RasterCandidate.hpp"
 
+#include "libslic3r/FootprintArrange/RasterNester.hpp"
+
 #include "libslic3r/Arrange.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
@@ -197,6 +199,37 @@ Layout run_raster(const Scenario &s)
     return layout_of(items, seconds_since(start));
 }
 
+// Backend B as built: the raster nester in FootprintArrange, on single-band footprints.
+Layout run_backend_b(const Scenario &s, size_t cells)
+{
+    std::vector<footprint::FootprintProfile> profiles(s.parts.size());
+    arrangement::ArrangePolygons             items;
+    for (size_t i = 0; i < s.parts.size(); ++i) {
+        footprint::FootprintBand band;
+        band.z_hi            = footprint::scaled_z(10.);
+        band.hard            = { s.parts[i] };
+        profiles[i].bands    = { band };
+        profiles[i].shadow   = { s.parts[i] };
+        arrangement::ArrangePolygon item;
+        item.poly          = ExPolygon(Geometry::convex_hull(s.parts[i].contour.points));
+        item.has_footprint = true;
+        item.footprint_id  = int(i);
+        item.inflation     = half_spacing(s);
+        item.itemid        = int(i);
+        item.bed_idx       = 0;
+        items.push_back(std::move(item));
+    }
+    arrangement::ArrangeParams params;
+    params.min_obj_distance = scaled<coord_t>(s.spacing);
+    params.allow_rotations  = s.rotations;
+    footprint::RasterOptions options;
+    options.cells           = cells;
+    const auto start        = std::chrono::steady_clock::now();
+    footprint::raster_arrange(items, {}, bed_polygon(s), params,
+                              [&profiles](int id) { return footprint::FootprintLookup{ &profiles[size_t(id)], 0. }; }, options);
+    return layout_of(items, seconds_since(start));
+}
+
 void write_points(std::ostream &out, const char *tag, const Polygon &polygon)
 {
     out << tag << ' ' << polygon.size();
@@ -331,7 +364,10 @@ int main(int argc, char **argv)
         if (!filter.empty() && s.name.find(filter) == std::string::npos)
             continue;
         write_instance(s, dir / (s.name + ".instance.txt"));
-        std::vector<std::pair<std::string, Layout>> layouts{ { "A hulls (libnest2d)", run_hulls(s) }, { "C raster (#13037)", run_raster(s) } };
+        std::vector<std::pair<std::string, Layout>> layouts{ { "A hulls (libnest2d)", run_hulls(s) },
+                                                             { "C raster (#13037)", run_raster(s) },
+                                                             { "backend B, 960 cells", run_backend_b(s, 960) },
+                                                             { "backend B, 1280 cells", run_backend_b(s, 1280) } };
         for (const auto &entry : std::filesystem::directory_iterator(dir)) {
             const std::string file = entry.path().filename().string();
             const std::string prefix = s.name + ".", suffix = ".out.txt";
