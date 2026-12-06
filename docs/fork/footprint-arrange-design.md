@@ -794,6 +794,13 @@ Print the fixture scenes on at least one bed-slinger and one CoreXY printer. Con
 | M4: Support merging | Resolve V7, V8 and V11. `psSupportMerge`, shared predicate, per-instance suppression, standalone fill, labels, conflict checker; then arrange lets mergeable support bases overlap (M4b). | Fixtures 1 and 10 print with touching support bases and no conflicts; label tests pass in every mode. |
 | M5: Repair and polish | Local re-arrange action, notifications, Fill Bed with footprints, background profiles, footprint overlay in the Prepare view, docs. | Property test passes on a large random set. |
 
+Status on 6 December 2026: M0 to M5 are built and pushed on the `betterarrange` branch. Open:
+
+- the physical prints in section 10, including fixture 2's Z clearance and cancelling an object on each firmware;
+- fixture 1, organic supports placed close together, as a 3MF scene;
+- a "maximum effort with rotation" mode on sparrow (section 6.4);
+- clicking "Re-arrange to fix" from the test harness, which can't click notification links.
+
 M1 is useful on its own and is the best candidate to offer upstream. It leaves libnest2d unchanged, which keeps the patch small.
 
 ---
