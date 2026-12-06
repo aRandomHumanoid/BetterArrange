@@ -409,6 +409,9 @@ Limit: each band is still a convex hull, so this backend can’t nest into conca
 - **Fallback.** A raster layout that fails the independent check is logged as a bug. The arrange falls back to backend A on the same footprints, then to hulls.
 - **Benchmark.** Without rotation, backend B is as dense as the pull request's nester or denser on every scenario, for example 4.478 plates instead of 4.559 on the 81 printer parts, in 0.7–1.2 s.
 - **Tests.** `tests/libslic3r/test_raster_nester.cpp` covers nesting in a hole, filling a concavity, spacing and determinism, tucking under an overhang only with bands, and overlapping support bases only where they merge. Each test also runs the independent check.
+- **In the app.** Checked end to end through the MCP harness on 6 December 2026. No arrange fell back, and no slice reported a G-code conflict.
+  - A mushroom with four short cubes: all four stand under the cap (backend A fitted three), with 4 slabs, in 0.13 s.
+  - Two supported mushrooms without interfaces, with support grown 3 mm: 46.5 mm apart with merging off, and 39.5 mm apart with merging on (1 merge class). With merging on, the slice merges their bases and uses less filament, 17.97 g against 18.13 g.
 
 #### Backend B candidate: jagua-rs/sparrow (not chosen)
 
