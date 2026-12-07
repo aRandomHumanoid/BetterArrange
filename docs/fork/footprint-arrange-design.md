@@ -611,6 +611,19 @@ As built (M4b): the predicate is `arrangement::support_layers_match()` (`Arrange
 - **Independent check.** `layout_collisions()` takes the same `LayerAware` and applies the rule to the profile's own bands, with exact outlines. The rule holding for two nesting bands implies it holds for the profile bands inside them, so a layout the nester finds never fails the check.
 - **Result.** In the end-to-end test, two mushrooms without support interfaces whose base is grown 3 mm past the cap stand with their centres 39.4 mm apart instead of 46.4 mm. Slicing them there merges their bases and reports no conflict. With interfaces, expansion widens the interfaces too, and those are hard, so mushrooms gain little. Organic trees, whose trunks flare at the bed below interfaces that stay apart, are where merging should help most. That still needs a fixture (fixture 1).
 
+#### Growing trees across parts (measured, not built)
+
+Merging prints overlapping support bases once. It doesn't grow one tree system for several parts, so trees from different parts never share trunks. Orca grows organic trees one object at a time, and one object's support is shared by all its copies. Growing trees across parts would therefore need support per instance, and a tree generator that sees every part on the plate. It would also feed back into arrange, which places parts by footprints sliced alone.
+
+To see whether that is worth building, two scenes were sliced on 7 December 2026, with organic tree support and no brim. Each was sliced as separate objects, and as one object, where Orca grows the trees together:
+
+| Scene | Separate objects | One object (joint trees) |
+| --- | --- | --- |
+| Two T-shaped parts, arms pointing at each other 4 or 12 mm apart | 4.27 g, 0.98 g of it support, 16 min 39 s | 4.29 g, 0.99 g support, 16 min 36 s |
+| Four 35 mm parts in a ring, ledges reaching toward a shared centre | 8.54 g, 1.67 g support, 35 min 11 s | 8.30 g, 1.44 g support, 34 min 32 s |
+
+Joint trees saved nothing for the arms, and about 3% of the material and 2% of the time in the ring, which was built to favour shared trunks. That is too little for a change of this size, so it isn't planned. Where it matters, parts can be assembled into one object, and Orca then grows their trees together, though arrange then moves them as one unit.
+
 #### Preview
 
 v1 prints shared regions with the normal support role, so the preview and its legend don’t change. A separate “Shared support” legend entry can come later.
