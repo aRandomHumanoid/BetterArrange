@@ -13,6 +13,7 @@
 #include "libslic3r/TriangleMesh.hpp"
 
 #include <initializer_list>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -22,12 +23,12 @@ using namespace Slic3r;
 
 namespace {
 
-// A 10 mm square stem, 20 mm tall, under a 30 mm square cap 5 mm thick, which needs support.
-TriangleMesh mushroom()
+// A 10 mm square stem, `stem` mm tall, under a 30 mm square cap 5 mm thick, which needs support.
+TriangleMesh mushroom(double stem = 20.)
 {
-    TriangleMesh mesh = make_cube(10., 10., 20.);
+    TriangleMesh mesh = make_cube(10., 10., stem);
     TriangleMesh cap  = make_cube(30., 30., 5.);
-    cap.translate(-10.f, -10.f, 20.f);
+    cap.translate(-10.f, -10.f, float(stem));
     mesh.merge(cap);
     return mesh;
 }
@@ -92,9 +93,10 @@ double printed_support_length(const Print &print)
 
 TEST_CASE("Overlapping support bases of two instances print once", "[SupportMerge]")
 {
+    // Merging makes support layers follow the object layers; the print without it does so too, to compare.
     Print off_print, on_print;
     Model off_model, on_model;
-    process_two_mushrooms(off_print, off_model, {});
+    process_two_mushrooms(off_print, off_model, { { "independent_support_layer_height", "0" } });
     process_two_mushrooms(on_print, on_model, { { "support_merge_across_objects", "1" } });
 
     CHECK(off_print.shared_supports().empty());
@@ -236,4 +238,36 @@ TEST_CASE("Arranged by footprints, parts whose supports merge stand closer and p
     print.process();
     CHECK_FALSE(print.shared_supports().empty());
     CHECK_FALSE(print.get_conflict_result().has_value());
+}
+
+TEST_CASE("Supports of different objects merge, as their layers follow the object layers", "[SupportMerge]")
+{
+    // Mushrooms of different heights 2 mm apart, their support grown 3 mm past the caps. With support
+    // layers of their own height, the two objects' layers wouldn't line up and nothing would merge.
+    const DynamicPrintConfig config = mushroom_config({ { "support_merge_across_objects", "1" } });
+    REQUIRE(config.opt_bool("independent_support_layer_height"));
+    Model        model;
+    ModelObject *low = model.add_object();
+    low->add_volume(mushroom(20.));
+    low->add_instance()->set_offset(Vec3d(100., 100., 0.));
+    ModelObject *high = model.add_object();
+    high->add_volume(mushroom(27.));
+    high->add_instance()->set_offset(Vec3d(132., 100., 0.));
+    for (ModelObject *object : model.objects)
+        object->ensure_on_bed();
+    Print print;
+    print.apply(model, config);
+    print.process();
+
+    CHECK_FALSE(print.config().independent_support_layer_height.value);
+    size_t across = 0;
+    for (const SharedSupportLayer &layer : print.shared_supports().layers())
+        for (const SharedSupportRegion &region : layer.regions) {
+            std::set<const PrintObject *> objects;
+            for (const ReplacedSupport &replaced : region.replaced)
+                objects.insert(replaced.instance->print_object);
+            across += objects.size() == 2;
+        }
+    INFO(across << " layers merge the two objects' supports");
+    CHECK(across > 50);
 }

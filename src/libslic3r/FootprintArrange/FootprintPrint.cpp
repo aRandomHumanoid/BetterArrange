@@ -55,15 +55,13 @@ private:
     uint64_t m_state = 0;
 };
 
-// Keys that only place things on the bed, that the footprint print overrides, or that don't change
-// what one part prints.
+// Keys that only place things on the bed, or that the footprint print overrides.
 const std::set<std::string> &placement_keys()
 {
     static const std::set<std::string> keys{
         "printable_area", "extruder_printable_area", "bed_exclude_area", "bed_exclude_volumes",
         "extruder_bed_exclude_volumes", "wipe_tower_x", "wipe_tower_y", "wipe_tower_rotation_angle",
         "skirt_loops", "skirt_distance", "skirt_height", "skirt_type", "draft_shield", "enable_prime_tower",
-        "support_merge_across_objects",
     };
     return keys;
 }

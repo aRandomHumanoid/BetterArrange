@@ -7,7 +7,7 @@ BetterArrange is a fork of OrcaSlicer that arranges parts by what they actually 
 - **Footprints.** Before arranging, each part is sliced on its own, with the settings of the plate it is on, to see what it prints on the bed at every height: its body, support, raft and brim. That result is its footprint. Parts are then kept apart by their footprints, not by a margin guessed from the support type. Footprints are cached, so only new or changed parts are sliced again.
 - **Parts under overhangs.** A short part may stand under another part's overhang when the overhang starts high enough above it.
 - **Concave nesting.** Parts are placed by their real outlines, holes included. A part can sit in another part's gap, opening or hole.
-- **Merged supports.** With "Merge overlapping supports between objects" on, the support bases of different parts may overlap. Where they do, the slicer prints them once, as one support. Arrange then lets supported parts stand closer. Support interfaces and rafts are never merged.
+- **Merged supports.** With "Merge overlapping supports between objects" on, the support bases of different parts may overlap. Where they do, the slicer prints them once, as one support. This works between different parts, not just copies: their support layers are aligned. Arrange then lets supported parts stand closer. Support interfaces and rafts are never merged.
 - **Fill Bed** uses footprints too, and fits more copies when supports merge.
 
 ## Settings
@@ -28,7 +28,7 @@ In the print settings, under Support > Advanced:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Merge overlapping supports between objects | Off | Prints overlapping support bases of different parts once. Parts merge when they use the same support filaments, style, base pattern, spacing and line width. With several filaments, parts that flush into support don't merge. Normal and organic tree supports merge; Tree Slim, Strong and Hybrid don't. |
+| Merge overlapping supports between objects | Off | Prints overlapping support bases of different parts once. Parts merge when they use the same support filaments, style, base pattern, spacing and line width. With several filaments, parts that flush into support don't merge. Normal and organic tree supports merge; Tree Slim, Strong and Hybrid don't. While it is on, support layers follow the object layers ("Independent support layer height" is off), so that different parts' supports line up. |
 
 ## When something goes wrong
 

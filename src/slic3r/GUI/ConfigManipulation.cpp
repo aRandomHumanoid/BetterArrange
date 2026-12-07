@@ -1104,6 +1104,9 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     // as they rely on the support layers being the same as the object layers to determine where to place branches.
     toggle_line("independent_support_layer_height", have_support_material && !support_is_organic, -1,
                 !have_support_material ? support_reason : _L("Independent support layer height is unavailable for organic tree supports."));
+    // FORK: merging supports makes the support layers follow the object layers.
+    toggle_field("independent_support_layer_height", !config->opt_bool("support_merge_across_objects"), -1,
+                 _L("Merging supports between objects makes the support layers follow the object layers."));
 
     toggle_field("tree_support_brim_width", support_is_tree && !config->opt_bool("tree_support_auto_brim"), -1,
                  _L("Enable tree supports and turn off automatic brim width to edit the tree support brim width."));

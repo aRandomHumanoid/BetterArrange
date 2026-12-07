@@ -8514,7 +8514,9 @@ void PrintConfigDef::init_fff_params()
     def = this->add("support_merge_across_objects", coBool);
     def->label = L("Merge overlapping supports between objects");
     def->category = L("Support");
-    def->tooltip = L("Print the support base of different objects once where it overlaps, instead of once for each object. "
+    def->tooltip = L("Print the support base of different objects once where it overlaps, instead of once for each object, "
+                     "so arrange can place supported objects closer together. Support layers then follow the object layers, "
+                     "so that the supports of different objects line up. "
                      "Objects merge only if they use the same support filaments, style, base pattern, spacing and line width, "
                      "and, with several filaments, don't flush into support. Normal and organic tree supports merge; "
                      "support interface and raft never do.");
@@ -10818,6 +10820,14 @@ t_config_option_keys DynamicPrintConfig::normalize_fdm_2(int num_objects, int us
         }
         */
     }
+
+    // FORK: merging supports between objects needs their support layers to line up, so the support layers
+    // follow the object layers, as with a prime tower (docs/fork/footprint-arrange-design.md, section 6.7).
+    if (const ConfigOptionBool *merge = this->option<ConfigOptionBool>("support_merge_across_objects"); merge != nullptr && merge->value)
+        if (ConfigOptionBool *islh = this->option<ConfigOptionBool>("independent_support_layer_height"); islh != nullptr && islh->value) {
+            islh->value = false;
+            changed_keys.push_back("independent_support_layer_height");
+        }
 
     return changed_keys;
 }

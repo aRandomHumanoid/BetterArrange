@@ -570,6 +570,10 @@ Interface layers are never merged in v1. They count as hard outlines (section 4)
 
 Merging needs both instances to have a support layer with the same bottom and top heights. On the first layer this holds for every object, since the first layer height is plate-wide, but the merge signatures must still match. Above the first layer it typically holds for objects with the same layer height and support Z distances. Support layers can be offset from object layers (support top and bottom Z distance, independent support layer height, raft layers), which is why the predicate compares actual support layer heights instead of layer height settings. Objects with variable layer height merge wherever their support layers happen to coincide.
 
+**Support layers follow the object layers (as built).** Orca turns `independent_support_layer_height` on by default. Each object then spaces its support layers on its own: a 20 mm and a 27 mm part on a 0.2 mm print got support layers about 0.3 mm thick, at different heights. Their support layers never coincided, so merging only ever worked between copies of one object. With `support_merge_across_objects` on, `normalize_fdm_2()` now turns `independent_support_layer_height` off, as a printed prime tower does. Support layers then follow the object layers, and different parts with the same layer heights merge on every support layer. `Print::apply` re-slices the objects when the normalized value changes, and the settings tab greys the option out while merging is on. The cost is support printed at the object layer height rather than in thicker layers. The footprint print uses the same normalized config, so footprints have the merged layering.
+
+Test: a 20 mm and a 27 mm mushroom side by side share support regions on more than 50 layers (98 in the test scene); before the change they shared none.
+
 #### Suppressing islands
 
 Instances of one object share one set of support extrusions, printed with a per-instance offset, so suppression happens at G-code export rather than by regenerating supports.
