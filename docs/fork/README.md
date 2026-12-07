@@ -8,7 +8,7 @@ BetterArrange is a fork of OrcaSlicer that arranges parts by what they actually 
 - **Parts under overhangs.** A short part may stand under another part's overhang when the overhang starts high enough above it.
 - **Concave nesting.** Parts are placed by their real outlines, holes included. A part can sit in another part's gap, opening or hole.
 - **Merged supports.** With "Merge overlapping supports between objects" on, the support bases of different parts may overlap. Where they do, the slicer prints them once, as one support. This works between different parts, not just copies: their support layers are aligned. Arrange then lets supported parts stand closer. Support interfaces and rafts are never merged.
-- **Fill Bed** uses footprints too, and fits more copies when supports merge.
+- **Fill Bed** uses footprints too. It packs copies in repeating patterns, turned by quarter turns where rotations are allowed, then fills the gaps left. Copies' brims, and their support bases when supports merge, may overlap. On a test set of 20 parts it fits 13% more copies than before, and fills all 20 plates in 0.1 s rather than 46 s.
 
 ## Settings
 

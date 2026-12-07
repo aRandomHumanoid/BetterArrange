@@ -509,11 +509,20 @@ Beds were 220, 256 or 180 mm square, with 2 mm spacing.
 `FillBedJob` uses the same arrange settings as Arrange, and footprints work the same way:
 
 - **Profiles.** The part being copied and the other parts on its plate request footprints with the plate's config. The others are fixed items, and every copy shares its original's footprint.
-- **Copy count.** Once footprints are applied, the number of copies offered is re-estimated from the footprint's own area. It used to come from the hull, while nesting by real outlines and merging supports can fit more; it is capped at 500.
-- **Placing.** The copies are placed by backend B, or by libnest2d on footprint hulls when concave nesting is off or the prime tower rule needs it. Only the first plate is filled, as before.
-- **Fallback.** The layout is checked independently, counting the copies on the plate. If the check fails, or no part got a footprint, the fill runs again by hulls.
+- **Placing.** With concave nesting on, `footprint::fill_bed()` (`FootprintArrange/FootprintFill.{hpp,cpp}`) places the part's instances and as many copies as fit, up to 500. It decides the count itself; the estimate from the hull only sizes the fallback. Instances that print otherwise than the part, turned for one, can't share its lattice, and the raster nester places them and the copies instead. With concave nesting off, or when the prime tower rule needs it, libnest2d places copies on footprint hulls, as many as the footprint's area allows. Only the first plate is filled, as before.
+- **Fallback.** The layout is checked independently, counting the copies on the plate. If the check fails, or the part has no footprint, the fill runs again by hulls: by the grid of empty cells above 100 items, as upstream does, and by libnest2d otherwise.
 
-In the app, filling a plate with the supported mushroom of the end-to-end test placed 25 copies with merging off and 36 with it on (69 offered, 4.4 s). Both plates sliced without a G-code conflict.
+`fill_bed()` packs copies in lattices, since copies of one part tile best in a repeating pattern:
+
+1. **Shapes.** A copy's outlines per height slab are split by what they may overlap: support base that the merge pass prints once may overlap other support base, brims that print as one may overlap each other, and nothing else may overlap anything. Outlines are coarsened by 0.05 mm, and round offsets use a 0.005 mm arc tolerance. Clipper's default would be 3 nm, which gives thousands of vertices per arc.
+2. **No-fit regions.** For each pair of orientations, the region where one copy's origin must not be relative to another's: the Minkowski sum of one copy's hard outlines with the reflection of all of the other's, and of soft with brim, both ways round, per slab. Sums of large polygons run in parallel blocks. Orientations are the quarter turns, only with rotations allowed, turned exactly in integers; a turn whose region matches another's within 1% is dropped.
+3. **Lattices.** For one orientation, short vectors on the no-fit region's boundary are tried as lattice bases: up to 400 lattices, the densest and the axis-aligned ones. Pair lattices put a copy turned half way round between each pair, at up to 16 offsets that minimize the pair's hull area. With rotations, every pattern is also tried turned a quarter.
+4. **Counting.** Each pattern is counted on the bed, inside it and clear of fixed items, at its corner alignments and a 4 by 4 grid of offsets. The 48 that hold the most, and the 16 whose leftover strips promise most, are counted again at offsets touching the bed and fixed items, and at a 16 by 16 grid. Offsets a lattice vector apart place the same copies, so only one of them is counted. Counting stops at the number of copies wanted, and a pattern holding more keeps its lowest copies. Without that, a small part beside fixed items would cost time growing with the square of the copies that fit.
+5. **Gaps.** Each shortlisted fill is completed copy by copy, in rows 0.5 mm apart at the leftmost free x, with every orientation in use. Copies placed one by one from an empty bed compete too. The most copies win; of as many, a lattice.
+
+The packing study (`sandboxes/packing_study/README.md`) fills a 256 mm bed with copies of 20 random parts, half of them supported. Filling by the raster nester placed 2229 copies in 46 s, or 2337 in 179 s with rotations. `fill_bed()` places 2524 in 0.1 s, or 2563 in 0.3 s with rotations. Every layout passes `layout_collisions()` and slices without a G-code conflict.
+
+In the app, before the lattice fill, filling a plate with the supported mushroom of the end-to-end test placed 25 copies with merging off and 36 with it on (69 offered, 4.4 s). Both plates sliced without a G-code conflict.
 
 ### 6.6 Applying results
 

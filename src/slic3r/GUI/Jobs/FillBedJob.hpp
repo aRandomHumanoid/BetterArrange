@@ -42,9 +42,14 @@ class FillBedJob : public Job
     bool                                 m_concave_nesting{false};
     int                                  m_nesting_effort{1};
     std::optional<footprint::LayerAware> m_layer_aware;
+    // What each copy starts as; filling by footprints adds as many as fit.
+    std::optional<ArrangePolygon>        m_copy;
+    // Whether the placed items are relative to the plate, rather than where they go in the scene.
+    bool                                 m_plate_local{true};
 
-    // Places the copies by footprints. Returns false when that didn't work out (canceled, nothing to
-    // fill by footprints, or a layout that fails the independent check); the items are then as before.
+    // Places the instances and as many copies as fit by footprints. Returns false when that didn't work
+    // out (canceled, nothing to fill by footprints, or a layout that fails the independent check), and
+    // the items are then to be filled by hulls.
     bool fill_by_footprints(Ctl &ctl);
 
 public:

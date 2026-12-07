@@ -220,6 +220,8 @@ set(lisbslic3r_sources
     FootprintArrange/FootprintArrange.hpp
     FootprintArrange/FootprintCache.cpp
     FootprintArrange/FootprintCache.hpp
+    FootprintArrange/FootprintFill.cpp
+    FootprintArrange/FootprintFill.hpp
     FootprintArrange/FootprintPrint.cpp
     FootprintArrange/FootprintPrint.hpp
     FootprintArrange/RasterNester.cpp

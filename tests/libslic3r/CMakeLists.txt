@@ -55,6 +55,7 @@ add_executable(${_TEST_NAME}_tests
     test_exclusion_volumes.cpp
     test_fill_corner_smoothing.cpp
     test_footprint.cpp
+    test_footprint_fill.cpp
     test_raster_nester.cpp
     test_filament_mixer.cpp
     test_fill_plane_path.cpp
