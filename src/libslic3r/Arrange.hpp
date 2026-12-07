@@ -118,6 +118,9 @@ struct ArrangePolygon {
     uint64_t merge_signature{ 0 };
     coord_t  merge_floor{ 0 };
     std::shared_ptr<const std::vector<std::pair<coord_t, coord_t>>> support_layers;
+    // FORK: two items' brims may overlap when both have this signature, not 0: Orca prints every
+    // place of overlapping brims once.
+    uint64_t brim_signature{ 0 };
     std::string name;
 
     // If empty, any rotation is allowed (currently unsupported)

@@ -271,8 +271,13 @@ void update_selected_items_inflation(ArrangePolygons& selected, const DynamicPri
     // The inflation past every item's brim or tree support only keeps items apart, so the bed may grow
     // by it, and by all of it when printing by object. A round bed would grow unevenly at its
     // diagonals, so a set distance grows only a rectangular bed.
+    // FORK: an item with a footprint has everything it prints in it, so with automatic spacing too
+    // its inflation only keeps items apart, and when every item has one, the bed grows by all of it.
+    const bool    all_footprints = !selected.empty() &&
+                                std::all_of(selected.begin(), selected.end(), [](const ArrangePolygon &ap) { return ap.has_footprint; });
+    const coord_t half_distance  = all_footprints ? footprint::footprint_inflation(params.min_obj_distance) : params.min_obj_distance / 2;
     coord_t reach = params.is_seq_print  ? params.min_obj_distance / 2 :
-                    is_box_bed(bed_shape) ? params.min_obj_distance / 2 - (plate_has_tree_support ? scaled(brim_max / 2) : scaled(brim_max)) :
+                    is_box_bed(bed_shape) ? half_distance - (plate_has_tree_support ? scaled(brim_max / 2) : scaled(brim_max)) :
                                             0;
     reach = std::max<coord_t>(0, reach);
 

@@ -172,6 +172,28 @@ uint64_t FootprintSource::key(const ModelObject &object, const Geometry::Transfo
     return h.value();
 }
 
+namespace {
+
+// The filament that prints an object's brim, as Print::process() picks it (getObjectExtruderMap()),
+// hashed with the brim's line width.
+uint64_t brim_signature(const Print &print, const PrintObject &object)
+{
+    unsigned int filament = unsigned(std::max(object.config().brim_filament_id.value, 0));
+    if (filament == 0 && !object.object_first_layer_wall_extruders.empty())
+        filament = object.object_first_layer_wall_extruders.front();
+    else if (filament == 0 && !object.layers().empty())
+        for (const LayerRegion *region : object.layers().front()->regions())
+            if (region->has_extrusions())
+                filament = filament == 0 ? region->region().extruder(frExternalPerimeter) :
+                                           std::min(filament, region->region().extruder(frExternalPerimeter));
+    Hasher hash;
+    hash.add(filament);
+    hash.add(print.brim_flow().width());
+    return hash.value() | 1;
+}
+
+} // namespace
+
 FootprintSource::FootprintSource(const ModelObject &object, const Geometry::Transformation &trafo, std::shared_ptr<const PlateContext> plate)
     : m_plate(std::move(plate)), m_key(key(object, trafo, *m_plate))
 {
@@ -214,6 +236,8 @@ FootprintProfile FootprintSource::build(const BandParams &params, const std::fun
     FootprintProfile   profile = make_profile(extract_layers(object), extract_brim(object), params);
     profile.merge_signature    = support_merge_signature(object);
     profile.flush_into_support = object.config().flush_into_support.value;
+    if (!profile.bands.empty() && !profile.bands.front().brim.empty())
+        profile.brim_signature = brim_signature(print, object);
     if (const size_t raft = object.slicing_parameters().raft_layers(); raft > 0 && raft <= object.support_layers().size())
         profile.merge_floor = scaled_z(object.support_layers()[raft - 1]->print_z);
     return profile;

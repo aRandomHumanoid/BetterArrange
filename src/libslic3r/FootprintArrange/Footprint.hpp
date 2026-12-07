@@ -78,6 +78,9 @@ struct FootprintProfile
     uint64_t                                 merge_signature    = 0;
     bool                                     flush_into_support = false;
     coord_t                                  merge_floor        = 0;
+    // Brims with the same signature, not 0, may overlap: Orca prints every place of overlapping
+    // brims once (Brim.cpp, make_brim()). Hashes the brim's filament and line width; 0 without a brim.
+    uint64_t                                 brim_signature     = 0;
 
     bool empty() const { return bands.empty(); }
 };

@@ -65,7 +65,8 @@ using FootprintOf = std::function<FootprintLookup(int footprint_id)>;
 // collide only where the profile's bands within their z_clearance of each other overlap. With
 // `layer_aware` allowing support merging, two bands' soft outlines may overlap by the rule the nester
 // applies to nesting bands (arrangement::support_layers_match()), which holds for the profile bands
-// inside them whenever it holds for the nesting bands.
+// inside them whenever it holds for the nesting bands. With `layer_aware` given, brims of the same
+// brim_signature, which Orca prints as one, may overlap each other but nothing else.
 std::vector<size_t> layout_collisions(const arrangement::ArrangePolygons &moved, const arrangement::ArrangePolygons &fixed,
                                       const FootprintOf &footprint_of, const LayerAware *layer_aware = nullptr);
 

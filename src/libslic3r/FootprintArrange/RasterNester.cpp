@@ -265,12 +265,13 @@ bool same_rows(const Rows &a, const Rows &b)
 }
 
 // ----------------------------------------------------------------------------------------------
-// Height slabs and support merge classes (FORK). Heights are cut into slabs, and every slab has
-// 1 + C grids: kind 0 holds everything printed in it ("any"), kind 1 + m everything but the soft
-// outlines of merge class m ("blocked for m"). A hard outline tests "any" and is stamped into all of
-// the slab's grids; a soft outline of class m tests "blocked for m" and is stamped into "any" and the
-// other classes' grids. Two parts of different items then never share a cell of a slab unless both
-// are soft of one class, which the merge pass prints once.
+// Height slabs and merge classes (FORK). Heights are cut into slabs, and every slab has 1 + C grids:
+// kind 0 holds everything printed in it ("any"), kind 1 + m everything but the outlines of merge
+// class m ("blocked for m"). A class is support base that the merge pass prints once, or brims that
+// Orca prints once where they overlap. A hard outline tests "any" and is stamped into all of the
+// slab's grids; an outline of class m tests "blocked for m" and is stamped into "any" and the other
+// classes' grids. Two parts of different items then never share a cell of a slab unless both are of
+// one class.
 // ----------------------------------------------------------------------------------------------
 
 using Grids = std::vector<Occupancy>;
@@ -294,11 +295,13 @@ struct Raster
     size_t            cells = 0;
 };
 
-// An item's outlines in one slab, in the item's frame.
+// An item's outlines in one slab, in the item's frame: soft ones of its merge class, brims of its
+// brim class, and the hard rest.
 struct SlabShape
 {
     ExPolygons hard;
     ExPolygons soft;
+    ExPolygons brim;
 };
 
 struct ItemData
@@ -306,6 +309,7 @@ struct ItemData
     int                    idx = -1;      // index into the input vector
     std::vector<SlabShape> slabs;         // per slab
     int                    merge_class = -1;
+    int                    brim_class  = -1;
     ExPolygons             shadow;        // everything at every height, for sizes and angles
     double                 area = 0.;     // area of the part's body, scaled^2
     double                 inflation = 0.;
@@ -424,6 +428,7 @@ private:
     void   setup_grid();
     void   setup_layers();
     int    merge_class(const ArrangePolygon &ap) const;
+    int    brim_class(const ArrangePolygon &ap) const;
     void   item_shapes(const ArrangePolygon &ap, ItemData &d) const;
     void   stamp_shape(Occupancy &occ, const ExPolygons &shape, double grow) const;
     void   stamp_item(Grids &grids, const ItemData &d, double rotation, const Point &translation) const;
@@ -496,6 +501,17 @@ int Nester::merge_class(const ArrangePolygon &ap) const
     return it == m_classes.end() ? -1 : it->second;
 }
 
+// Brim classes are keyed apart from support classes by a floor no support has.
+static ClassKey brim_key(const ArrangePolygon &ap) { return ClassKey{ ap.brim_signature, std::numeric_limits<coord_t>::lowest(), {} }; }
+
+int Nester::brim_class(const ArrangePolygon &ap) const
+{
+    if (ap.brim_signature == 0)
+        return -1;
+    const auto it = m_classes.find(brim_key(ap));
+    return it == m_classes.end() ? -1 : it->second;
+}
+
 // Cuts heights into at most `max_slabs` slabs at the edges of the items' bands, each band reaching
 // up by the clearance. Two bands then share a slab exactly when they are within the clearance of each
 // other. Too many slabs merge with a neighbour, the pair whose merge makes the fewest bands (weighted
@@ -510,6 +526,8 @@ void Nester::setup_layers()
         m_clearance = std::max(m_clearance, ap.z_clearance);
         if (ap.merge_signature != 0 && ap.support_layers)
             ++class_count[ClassKey{ ap.merge_signature, ap.merge_floor, *ap.support_layers }];
+        if (ap.brim_signature != 0)
+            ++class_count[brim_key(ap)];
     };
     for (const ArrangePolygon &ap : m_items) collect(ap);
     for (const ArrangePolygon &ap : m_excludes) collect(ap);
@@ -574,6 +592,7 @@ void Nester::item_shapes(const ArrangePolygon &ap, ItemData &d) const
 {
     d.slabs.assign(m_slabs.size(), {});
     d.merge_class = merge_class(ap);
+    d.brim_class  = brim_class(ap);
     const FootprintLookup footprint = ap.has_footprint && m_footprint_of ? m_footprint_of(ap.footprint_id) : FootprintLookup{};
     if (footprint.profile == nullptr || ap.bands.empty()) {
         // Footprints are in the frame they were built at; the item's frame has no rotation.
@@ -582,13 +601,13 @@ void Nester::item_shapes(const ArrangePolygon &ap, ItemData &d) const
             slab.hard = d.shadow;
         d.area = area(d.shadow);
         d.merge_class = -1;
+        d.brim_class  = -1;
         return;
     }
     ExPolygons all, body;
     for (const FootprintBand &band : footprint.profile->bands) {
-        ExPolygons hard = band.hard;
-        append(hard, band.brim);
-        hard = rotated(std::move(hard), -footprint.rotation);
+        ExPolygons hard = rotated(band.hard, -footprint.rotation);
+        ExPolygons brim = rotated(band.brim, -footprint.rotation);
         ExPolygons soft = rotated(band.soft, -footprint.rotation);
         append(body, rotated(band.hard, -footprint.rotation));
         // Below the raft top nothing merges, so there soft outlines are hard.
@@ -599,13 +618,16 @@ void Nester::item_shapes(const ArrangePolygon &ap, ItemData &d) const
                 continue;
             append(d.slabs[s].hard, hard);
             append(merges ? d.slabs[s].soft : d.slabs[s].hard, soft);
+            append(d.brim_class >= 0 ? d.slabs[s].brim : d.slabs[s].hard, brim);
         }
         append(all, std::move(hard));
+        append(all, std::move(brim));
         append(all, std::move(soft));
     }
     for (SlabShape &slab : d.slabs) {
         slab.hard = union_ex(slab.hard);
         slab.soft = union_ex(slab.soft);
+        slab.brim = union_ex(slab.brim);
     }
     d.shadow = union_ex(all);
     d.area   = area(union_ex(body));
@@ -636,10 +658,13 @@ void Nester::stamp_item(Grids &grids, const ItemData &d, double rotation, const 
     for (size_t s = 0; s < m_slabs.size(); ++s) {
         const ExPolygons hard = translated(rotated(d.slabs[s].hard, rotation), translation);
         const ExPolygons soft = translated(rotated(d.slabs[s].soft, rotation), translation);
+        const ExPolygons brim = translated(rotated(d.slabs[s].brim, rotation), translation);
         for (int kind = 0; kind <= int(classes); ++kind) {
             stamp_shape(grids[grid(s, kind)], hard, d.inflation);
             if (kind != d.merge_class + 1)
                 stamp_shape(grids[grid(s, kind)], soft, d.inflation);
+            if (kind != d.brim_class + 1)
+                stamp_shape(grids[grid(s, kind)], brim, d.inflation);
         }
     }
 }
@@ -651,13 +676,15 @@ Raster Nester::make_raster(const ItemData &d, double angle, int tier) const
     r.tier  = tier;
     const float  grow    = float(d.inflation + m_halfdiag);
     const size_t classes = num_classes();
-    std::vector<ExPolygons> hard(m_slabs.size()), soft(m_slabs.size());
+    std::vector<ExPolygons> hard(m_slabs.size()), soft(m_slabs.size()), brim(m_slabs.size());
     BoundingBox bb;
     for (size_t s = 0; s < m_slabs.size(); ++s) {
         hard[s] = offset_ex(rotated(d.slabs[s].hard, angle), grow);
         soft[s] = offset_ex(rotated(d.slabs[s].soft, angle), grow);
+        brim[s] = offset_ex(rotated(d.slabs[s].brim, angle), grow);
         if (!hard[s].empty()) bb.merge(get_extents(hard[s]));
         if (!soft[s].empty()) bb.merge(get_extents(soft[s]));
+        if (!brim[s].empty()) bb.merge(get_extents(brim[s]));
     }
     if (!bb.defined)
         return r;
@@ -665,8 +692,8 @@ Raster Nester::make_raster(const ItemData &d, double angle, int tier) const
     const int h = int(std::ceil((bb.max.y() - bb.min.y()) / m_s)) + 1;
 
     // Rows of every part on one origin, then the empty borders they all share trimmed. A hard part
-    // tests "any" and stays in every grid of its slab; a soft one tests "blocked for" its own class
-    // and stays in all the others.
+    // tests "any" and stays in every grid of its slab; a soft one or a brim tests "blocked for" its
+    // own class and stays in all the others.
     struct Use { Part part; bool test; bool stamp; };
     std::vector<Use> uses;
     for (size_t s = 0; s < m_slabs.size(); ++s) {
@@ -675,11 +702,12 @@ Raster Nester::make_raster(const ItemData &d, double angle, int tier) const
             for (int kind = 0; kind <= int(classes); ++kind)
                 uses.push_back({ Part{ grid(s, kind), rows }, kind == 0, true });
         }
-        if (!soft[s].empty()) {
-            const Rows rows = scanline(soft[s], double(bb.min.x()), double(bb.min.y()), m_s, w, h);
-            for (int kind = 0; kind <= int(classes); ++kind)
-                uses.push_back({ Part{ grid(s, kind), rows }, kind == d.merge_class + 1, kind != d.merge_class + 1 });
-        }
+        for (const auto &[shape, cls] : { std::pair{ &soft[s], d.merge_class }, std::pair{ &brim[s], d.brim_class } })
+            if (!shape->empty()) {
+                const Rows rows = scanline(*shape, double(bb.min.x()), double(bb.min.y()), m_s, w, h);
+                for (int kind = 0; kind <= int(classes); ++kind)
+                    uses.push_back({ Part{ grid(s, kind), rows }, kind == cls + 1, kind != cls + 1 });
+            }
     }
     int i0 = h, i1 = -1, j0 = w, j1 = -1;
     for (const Use &use : uses)

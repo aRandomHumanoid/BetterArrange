@@ -31,8 +31,9 @@ Polygon hull_of(const Polygon &a, const Polygon &b)
     return points.size() < 3 ? Polygon() : Geometry::convex_hull(std::move(points));
 }
 
-// Part of an item as placed and grown by its inflation, over a height range. With support merging,
-// also its hard and soft parts.
+// Part of an item as placed and grown by its inflation, over a height range. When parts of it may
+// overlap like parts of other items, also those: soft outlines with support merging, the brim with
+// brim merging, and the hard rest.
 struct PlacedBand
 {
     coord_t     z_lo = std::numeric_limits<coord_t>::lowest();
@@ -41,6 +42,7 @@ struct PlacedBand
     BoundingBox box;
     ExPolygons  hard;
     ExPolygons  soft;
+    ExPolygons  brim;
 };
 
 // An item as placed: one band at every height, or a footprint's bands.
@@ -51,6 +53,7 @@ struct Placed
     bool                    banded    = false;
     const FootprintProfile *profile   = nullptr;
     uint64_t                signature = 0; // merge_signature(), when it may merge supports
+    uint64_t                brims     = 0; // the brim_signature, when its brim may merge
 };
 
 // A footprint outline moved to where the item stands. `rotation` is relative to the profile's own.
@@ -89,16 +92,26 @@ Placed place(const ArrangePolygon &item, const FootprintOf &footprint_of, const 
         placed.banded    = true;
         placed.profile   = footprint.profile;
         placed.signature = layer_aware != nullptr ? merge_signature(*footprint.profile, *layer_aware) : 0;
+        placed.brims     = layer_aware != nullptr ? footprint.profile->brim_signature : 0;
         for (const FootprintBand &band : footprint.profile->bands) {
-            ExPolygons hard = band.hard;
-            append(hard, band.brim);
-            ExPolygons outline = hard;
+            ExPolygons outline = band.hard;
+            append(outline, band.brim);
             append(outline, band.soft);
             PlacedBand placed_part = placed_band(moved_to(union_ex(outline), item, rotation), item, band.z_lo, band.z_hi);
-            if (placed.signature != 0) {
+            const bool soft_apart = placed.signature != 0, brim_apart = placed.brims != 0 && !band.brim.empty();
+            if (soft_apart || brim_apart) {
+                ExPolygons hard = band.hard;
+                if (!soft_apart)
+                    append(hard, band.soft);
+                if (!brim_apart)
+                    append(hard, band.brim);
                 placed_part.hard = grown(moved_to(union_ex(hard), item, rotation), item);
-                placed_part.soft = grown(moved_to(band.soft, item, rotation), item);
-            }
+                if (soft_apart)
+                    placed_part.soft = grown(moved_to(band.soft, item, rotation), item);
+                if (brim_apart)
+                    placed_part.brim = grown(moved_to(band.brim, item, rotation), item);
+            } else
+                placed_part.hard = placed_part.outline;
             placed.bands.push_back(std::move(placed_part));
         }
     }
@@ -114,18 +127,35 @@ bool may_merge(const Placed &pa, const PlacedBand &ba, const Placed &pb, const P
            arrangement::support_layers_match(pa.profile->support_layers, ba.z_lo, ba.z_hi, pb.profile->support_layers, bb.z_lo, bb.z_hi);
 }
 
+// Whether the brims of two placed items may overlap: Orca prints every place of overlapping brims
+// once (Brim.cpp, make_brim()).
+bool brims_merge(const Placed &pa, const Placed &pb) { return pa.brims != 0 && pa.brims == pb.brims; }
+
+// Two placed bands collide where a part of one overlaps a part of the other unless both are soft and
+// may merge, or both are brims of the same kind.
+bool bands_collide(const PlacedBand &ba, const PlacedBand &bb, bool soft_merge, bool brim_merge)
+{
+    if (!soft_merge && !brim_merge)
+        return overlap_with_area(ba.outline, bb.outline);
+    if (overlap_with_area(ba.hard, bb.outline) || overlap_with_area(ba.outline, bb.hard))
+        return true;
+    // Soft and brim never overlap each other, and each only its own kind where it merges.
+    return overlap_with_area(ba.soft, bb.brim) || overlap_with_area(ba.brim, bb.soft) ||
+           (!soft_merge && overlap_with_area(ba.soft, bb.soft)) || (!brim_merge && overlap_with_area(ba.brim, bb.brim));
+}
+
 bool collide(const ArrangePolygon &a, const Placed &pa, const ArrangePolygon &b, const Placed &pb)
 {
     if (a.bed_idx != b.bed_idx || !arrangement::items_may_collide(a, b) || !pa.box.overlap(pb.box))
         return false;
-    const bool    by_height = pa.banded && pb.banded;
-    const coord_t gap       = std::max(a.z_clearance, b.z_clearance);
+    const bool    by_height  = pa.banded && pb.banded;
+    const coord_t gap        = std::max(a.z_clearance, b.z_clearance);
+    const bool    brim_merge = by_height && brims_merge(pa, pb);
     for (const PlacedBand &ba : pa.bands)
         for (const PlacedBand &bb : pb.bands) {
             if ((by_height && (ba.z_hi + gap <= bb.z_lo || bb.z_hi + gap <= ba.z_lo)) || !ba.box.overlap(bb.box))
                 continue;
-            if (by_height && may_merge(pa, ba, pb, bb) ? overlap_with_area(ba.hard, bb.outline) || overlap_with_area(ba.soft, bb.hard) :
-                                                         overlap_with_area(ba.outline, bb.outline))
+            if (bands_collide(ba, bb, by_height && may_merge(pa, ba, pb, bb), brim_merge && !ba.brim.empty() && !bb.brim.empty()))
                 return true;
         }
     return false;
@@ -206,7 +236,9 @@ void apply_footprint(ArrangePolygon &item, const FootprintProfile &profile, cons
     item.merge_signature = 0;
     item.merge_floor     = 0;
     item.support_layers.reset();
+    item.brim_signature  = 0;
     if (layer_aware != nullptr) {
+        item.brim_signature = profile.brim_signature;
         const uint64_t signature = merge_signature(profile, *layer_aware);
         item.bands               = nesting_bands(profile, layer_aware->max_bands, signature != 0);
         for (ArrangePolygon::Band &band : item.bands) {
